@@ -1689,6 +1689,32 @@ local function SetFrameShown(P, key, frame, shown)
 	if shown then frame:Show() else frame:Hide() end
 end
 
+local function DrawAuraTime(a, now)
+	local left = max(0, a.expires - now)
+	SetCachedText(a, "lastTimeText", a.time, FormatTime(left))
+	local urgent = left <= 3
+	if a.timeUrgent ~= urgent then
+		a.timeUrgent = urgent
+		if urgent then TextColor(a.time, 1, 0.25, 0.25) else TextColor(a.time, 1, 1, 1) end
+	end
+end
+
+-- Countdown text only, cheap enough to run every frame. Which icons exist, and
+-- their order, are still decided on the slower refresh tick.
+function PL.TickTimers(P, now)
+	local c = P.c
+	for i = 1, #c.auras do
+		local a = c.auras[i]
+		if a.expires and a:IsShown() then DrawAuraTime(a, now) end
+	end
+	for i = 1, #c.ccIcons do
+		local f = c.ccIcons[i]
+		if f.expires and f:IsShown() then
+			SetCachedText(f, "lastTime", f.time, FormatTime(max(0, f.expires - now)))
+		end
+	end
+end
+
 local function UpdateAuras(P, now, showHealthText, ccPad)
 	local c = P.c
 	if not db.showAuras or P.noAuras or not P.guid then
@@ -1753,14 +1779,9 @@ local function UpdateAuras(P, now, showHealthText, ccPad)
 		end
 		local countText = e.count and e.count > 1 and tostring(e.count) or ""
 		SetCachedText(a, "lastCountText", a.count, countText)
-		if db.auraTimers and e.expires and e.expires > 0 then
-			local left = e.expires - now
-			SetCachedText(a, "lastTimeText", a.time, FormatTime(left))
-			local urgent = left <= 3
-			if a.timeUrgent ~= urgent then
-				a.timeUrgent = urgent
-				if urgent then TextColor(a.time, 1, 0.25, 0.25) else TextColor(a.time, 1, 1, 1) end
-			end
+		a.expires = db.auraTimers and e.expires and e.expires > 0 and e.expires or nil
+		if a.expires then
+			DrawAuraTime(a, now)
 		else
 			SetCachedText(a, "lastTimeText", a.time, "")
 		end
@@ -2057,8 +2078,8 @@ local function UpdateCC(P, now, friendly)
 	end
 	for i = 1, n do
 		local e, f = list[i], c.ccIcons[i]
-		local left = e.expires and e.expires > 0 and e.expires - now
-		SetCachedText(f, "lastTime", f.time, db.ccTimer and left and FormatTime(max(0, left)) or "")
+		f.expires = db.ccTimer and e.expires and e.expires > 0 and e.expires or nil
+		SetCachedText(f, "lastTime", f.time, f.expires and FormatTime(max(0, f.expires - now)) or "")
 	end
 	local textWidth = text ~= "" and (#text * max(4, db.ccFontSize * 0.58) + 6) or 0
 	P.ccPad = side ~= "top" and n * spacing + textWidth + 4 or 0
@@ -2445,6 +2466,12 @@ local function OnUpdate(_, elapsed)
 	acc = acc + elapsed
 	purgeAcc = purgeAcc + elapsed
 	cvarAcc = cvarAcc + elapsed
+	-- timers count down every frame, independent of the refresh interval
+	local frameTime = GetTime()
+	for i = 1, #plates do
+		local plate = plates[i]
+		if plate:IsShown() then PL.TickTimers(plate.PL, frameTime) end
+	end
 	if acc < (db.updateInterval or 0.05) then
 		-- cast bars are updated every frame; everything else stays on the slower tick
 		local now = GetTime()
@@ -4602,6 +4629,7 @@ local function BuildPreview()
 	local elapsed = 0
 	preview:SetScript("OnUpdate", function(_, e)
 		elapsed = elapsed + e
+		if PL.preview then PL.TickTimers(PL.preview.PL, GetTime()) end
 		if elapsed < 0.05 then return end
 		elapsed = 0
 		PL.UpdatePreview()
