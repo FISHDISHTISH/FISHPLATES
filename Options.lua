@@ -1,0 +1,2685 @@
+--[[
+FISHPLATES - Plater-style nameplates for the 5.4.8 (Mists of Pandaria) client.
+
+How it works (this client has no per-nameplate API):
+  * Nameplates are NamePlateN frames that are children of WorldFrame.
+  * Layout (5.x):  plate -> barFrame, nameFrame
+                   barFrame  -> healthbar, castbar (StatusBars)
+                   barFrame regions: threat, border, highlight, level, boss, raid, dragon
+  * Blizzard pieces are never re-parented (taint). We hide them, read their state,
+    and draw our own frames as children of the plate.
+  * Auras and exact unit info only exist for target/mouseover. Your debuffs on other
+    plates are tracked through the combat log and remembered per GUID.
+
+Single file: engine and profiles first, the settings window at the bottom.
+Slash: /fp   /fp dump   /fp show   /fp reset   /fp npc add|remove|list
+]]
+
+local ADDON_NAME = ...
+local PL = {}
+_G.FISHPLATES = PL
+
+local floor, abs, max, min, format = math.floor, math.abs, math.max, math.min, string.format
+local GetTime, UnitExists, UnitName, UnitGUID = GetTime, UnitExists, UnitName, UnitGUID
+
+-- ===================================================================== defaults
+local DB_VERSION = 2
+local defaults = {
+	width = 120, height = 12, nameWidth = 160, castHeight = 10, yOffset = 0,
+	combatWidth = 120, combatHeight = 12,
+	castOffsetX = 0, castOffsetY = 0,
+	texture = "Interface\\Buttons\\WHITE8X8",
+	font = "Interface\\AddOns\\FISHPLATES\\fonts\\Numen.ttf", fontSize = 10,
+	fontOutline = "OUTLINE", fontShadow = true,
+	hideMode = "hide",              -- "hide" or "alpha": how Blizzard's own plate is hidden
+	classColors = true,
+	showFriendlyPlates = true,
+	friendlyNameOnly = true,        -- friendly players/NPCs: name only, no bar
+	namePos = "above",              -- below | above (enemy plates)
+	nameOffsetX = 0, nameOffsetY = 0,
+	threat = true, threatMode = "auto",   -- auto | tank | dps
+	showHealthText = true, healthTextMode = "percent",
+	healthTextInCombat = true, healthTextOutOfCombat = true,
+	showName = true,
+	nameSize = 0, hpSize = 0, castTextSize = 0, auraTextSize = 0,   -- 0 = use global size
+	healthTextPosition = "center", healthTextDecimals = 0,
+	healthTextOffsetX = 0, healthTextOffsetY = 0,
+	backgroundAlpha = 0.75, borderSize = 1, barShape = "square",
+	showLevel = false,
+	showAuras = true, auraSize = 22, auraMax = 6,
+	auraShape = "square", auraTimers = true,
+	auraGap = 3, auraYOffset = 0,
+	buffMode = "all",               -- enemy buffs: off | stealable | all
+	debuffMode = "mine",            -- debuffs: mine | all
+	showCast = true, castTimer = true,
+	castIcon = true, castIconSide = "left", castExtraWidth = 0,
+	raidSize = 22, raidPos = "left",
+	nonTargetAlpha = 1,
+	execute = false, executeAt = 20,
+	targetScale = 1.1,
+	targetBackground = false,
+	targetArrows = true, arrow = "Arrow9",
+	colors = {
+		barBackground = { 0.00, 0.00, 0.00 },
+		hostile  = { 0.85, 0.15, 0.15 },
+		enemyName = { 1.00, 1.00, 1.00 },
+		enemyPlayer = { 0.85, 0.15, 0.15 },
+		neutral  = { 1.00, 0.85, 0.10 },
+		friendly = { 0.20, 0.80, 0.20 },
+		player   = { 0.30, 0.50, 1.00 },
+		friendlyBar = { 0.20, 0.80, 0.20 },
+		playerBar = { 0.30, 0.50, 1.00 },
+		healthText = { 1.00, 1.00, 1.00 },
+		targetBackground = { 0.90, 0.20, 0.10 },
+		tapped   = { 0.50, 0.50, 0.50 },
+		threatGood = { 0.10, 0.80, 0.10 },
+		threatMid  = { 1.00, 0.55, 0.00 },
+		threatBad  = { 0.85, 0.10, 0.10 },
+		threatYellow = { 1.00, 0.90, 0.20 },
+		cast = { 1.00, 0.80, 0.10 },
+		castNoInterrupt = { 0.60, 0.60, 0.60 },
+		border = { 0.00, 0.00, 0.00 },
+		targetBorder = { 1.00, 1.00, 1.00 },
+		hoverBorder = { 0.90, 0.90, 0.50 },
+		execute = { 0.70, 0.20, 0.90 },
+	},
+	npcColors = {},       -- [unit name] = {r, g, b}
+	auraBlacklist = {},   -- [lower-case spell name] = spell name
+}
+local db
+PL.defaults = defaults
+
+local function CopyDefaults(src, dst)
+	for k, v in pairs(src) do
+		if type(v) == "table" then
+			if type(dst[k]) ~= "table" then dst[k] = {} end
+			CopyDefaults(v, dst[k])
+		elseif dst[k] == nil then
+			dst[k] = v
+		end
+	end
+end
+
+-- ===================================================================== helpers
+local function Print(msg) DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffFISHPLATES:|r " .. tostring(msg)) end
+
+local function FormatTime(t)
+	if t >= 60 then return format("%dm", floor(t / 60 + 0.5)) end
+	if t >= 10 then return format("%d", floor(t + 0.5)) end
+	return format("%.1f", t)
+end
+
+local function Abbrev(n)
+	if n >= 1e9 then return format("%.2fB", n / 1e9) end
+	if n >= 1e6 then return format("%.2fM", n / 1e6) end
+	if n >= 1e3 then return format("%.1fK", n / 1e3) end
+	return format("%d", n)
+end
+
+local function FormatPercent(value, decimals)
+	if decimals <= 0 then return format("%d%%", floor(value + 0.5)) end
+	return format("%." .. decimals .. "f%%", value)
+end
+
+local LSM
+local bundledFonts = {
+	{ name = "FISHPLATES - Accidental Presidency", path = "Interface\\AddOns\\FISHPLATES\\fonts\\Accidental Presidency.ttf" },
+	{ name = "FISHPLATES - Adventure", path = "Interface\\AddOns\\FISHPLATES\\fonts\\adventure.ttf" },
+	{ name = "FISHPLATES - Bazooka", path = "Interface\\AddOns\\FISHPLATES\\fonts\\bazooka.ttf" },
+	{ name = "FISHPLATES - Cooline", path = "Interface\\AddOns\\FISHPLATES\\fonts\\cooline.ttf" },
+	{ name = "FISHPLATES - Diogenes", path = "Interface\\AddOns\\FISHPLATES\\fonts\\diogenes.ttf" },
+	{ name = "FISHPLATES - Expressway", path = "Interface\\AddOns\\FISHPLATES\\fonts\\Expressway.ttf" },
+	{ name = "FISHPLATES - FojjiArcade", path = "Interface\\AddOns\\FISHPLATES\\fonts\\FojjiArcade.ttf" },
+	{ name = "FISHPLATES - FORCED SQUARE", path = "Interface\\AddOns\\FISHPLATES\\fonts\\FORCED SQUARE.ttf" },
+	{ name = "FISHPLATES - Gentium", path = "Interface\\AddOns\\FISHPLATES\\fonts\\Gentium.TTF" },
+	{ name = "FISHPLATES - Ginko", path = "Interface\\AddOns\\FISHPLATES\\fonts\\ginko.ttf" },
+	{ name = "FISHPLATES - Harry P", path = "Interface\\AddOns\\FISHPLATES\\fonts\\HARRYP__.TTF" },
+	{ name = "FISHPLATES - Heroic", path = "Interface\\AddOns\\FISHPLATES\\fonts\\heroic.ttf" },
+	{ name = "FISHPLATES - Liberation Sans", path = "Interface\\AddOns\\FISHPLATES\\fonts\\LiberationSans.ttf" },
+	{ name = "FISHPLATES - Numen", path = "Interface\\AddOns\\FISHPLATES\\fonts\\Numen.ttf" },
+	{ name = "FISHPLATES - Porky", path = "Interface\\AddOns\\FISHPLATES\\fonts\\porky.ttf" },
+	{ name = "FISHPLATES - Talisman", path = "Interface\\AddOns\\FISHPLATES\\fonts\\talisman.ttf" },
+	{ name = "FISHPLATES - Transformers", path = "Interface\\AddOns\\FISHPLATES\\fonts\\transformers.ttf" },
+	{ name = "FISHPLATES - TrashHand", path = "Interface\\AddOns\\FISHPLATES\\fonts\\TrashHand.TTF" },
+	{ name = "FISHPLATES - Yellowjacket", path = "Interface\\AddOns\\FISHPLATES\\fonts\\yellowjacket.ttf" },
+}
+
+local function RegisterBundledFonts()
+	if not LSM or not LSM.Register then return end
+	for _, font in ipairs(bundledFonts) do
+		LSM:Register("font", font.name, font.path)
+	end
+end
+
+local function ResolveMedia(kind, value, fallback)
+	if LSM and value and not value:find("\\") then
+		local path = LSM:Fetch(kind, value, true)
+		if path then return path end
+	end
+	return value or fallback
+end
+
+local function SetFont(fs, size)
+	local path = ResolveMedia("font", db.font, defaults.font)
+	local outline = db.fontOutline == "NONE" and "" or (db.fontOutline or "OUTLINE")
+	if not size or size == 0 then size = db.fontSize end
+	if not fs:SetFont(path, size, outline) then
+		if not fs:SetFont(defaults.font, size, outline) then
+			fs:SetFont("Fonts\\FRIZQT__.TTF", size, outline)
+		end
+	end
+	if db.fontShadow then
+		fs:SetShadowColor(0, 0, 0, 0.9)
+		fs:SetShadowOffset(1, -1)
+	else
+		fs:SetShadowOffset(0, 0)
+	end
+end
+
+-- ===================================================================== role / threat
+PL.isTank = false
+local function Sized(key) local v = db[key] return (v and v > 0) and v or db.fontSize end
+local function RefreshRole()
+	if db.threatMode == "tank" then PL.isTank = true return end
+	if db.threatMode == "dps" then PL.isTank = false return end
+	local role
+	if GetSpecialization and GetSpecializationRole then
+		local spec = GetSpecialization()
+		if spec then role = GetSpecializationRole(spec) end
+	end
+	if not role and UnitGroupRolesAssigned then
+		local r = UnitGroupRolesAssigned("player")
+		if r and r ~= "NONE" then role = r end
+	end
+	PL.isTank = (role == "TANK")
+end
+
+-- Blizzard threat glow colours: 1 = yellow, 2 = orange, 3 = red.
+local function ThreatStatus(threat)
+	if not threat or not threat:IsShown() then return 0 end
+	local _, g = threat:GetVertexColor()
+	if not g then return 1 end
+	if g < 0.3 then return 3 end
+	if g < 0.8 then return 2 end
+	return 1
+end
+
+-- ===================================================================== classification
+local function Near(a, b) return abs(a - b) < 0.03 end
+
+local function ClassFromColor(r, g, b)
+	if not RAID_CLASS_COLORS or not r or not g or not b then return nil end
+	for class, c in pairs(RAID_CLASS_COLORS) do
+		if Near(c.r, r) and Near(c.g, g) and Near(c.b, b) then return class end
+	end
+end
+
+local function GetClassColor(class)
+	local default = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+	if default then return default.r, default.g, default.b end
+end
+
+local function Classify(r, g, b)
+	local class = ClassFromColor(r, g, b)
+	if class then return "class", class end
+	if Near(r, 0.5) and Near(g, 0.5) and Near(b, 0.5) then return "tapped" end
+	if r > 0.9 and g < 0.3 and b < 0.3 then return "hostile" end
+	if r > 0.9 and g > 0.75 and b < 0.3 then return "neutral" end
+	if r < 0.3 and g > 0.75 and b < 0.3 then return "friendly" end
+	if r < 0.3 and g < 0.6 and b > 0.85 then return "player" end
+	return "hostile"
+end
+
+local function ComputeColor(P, kind, name, status, inCombat, friendly)
+	local npc = db.npcColors[name]
+	if npc then return npc[1], npc[2], npc[3] end
+	if db.threat and inCombat and (kind == "hostile" or kind == "neutral") then
+		local c = db.colors
+		local col
+		if PL.isTank then
+			if status == 3 then col = c.threatGood
+			elseif status == 2 then col = c.threatMid
+			elseif status == 1 then col = c.threatYellow
+			else col = c.threatBad end
+		else
+			if status == 3 then col = c.threatBad
+			elseif status == 2 then col = c.threatMid
+			elseif status == 1 then col = c.threatYellow end
+		end
+		if col then return col[1], col[2], col[3] end
+	end
+	if kind == "class" then
+		local col = friendly and db.colors.playerBar or db.colors.enemyPlayer
+		return col[1], col[2], col[3]
+	elseif kind == "enemyPlayer" then
+		return db.colors.enemyPlayer[1], db.colors.enemyPlayer[2], db.colors.enemyPlayer[3]
+	elseif kind == "player" then
+		local col = friendly and db.colors.playerBar or db.colors.enemyPlayer
+		return col[1], col[2], col[3]
+	elseif kind == "friendly" then
+		return db.colors.friendlyBar[1], db.colors.friendlyBar[2], db.colors.friendlyBar[3]
+	end
+	local col = db.colors[kind] or db.colors.hostile
+	return col[1], col[2], col[3]
+end
+
+-- ===================================================================== aura tracking
+-- auraDB[guid][key] = { kind = "d"|"b", name, icon, count, duration, expires, dtype, stealable }
+local auraDB, durCache, auraViewCache, unitAuraScanTime = {}, {}, {}, {}
+local playerGUID
+local HOSTILE_FLAG = 0x40   -- COMBATLOG_OBJECT_REACTION_HOSTILE
+
+local function InvalidateAuraView(guid)
+	local cached = auraViewCache[guid]
+	if cached then cached.nextUpdate = 0 end
+end
+
+local function GetEntry(guid, key, kind)
+	local list = auraDB[guid]
+	if not list then list = {} auraDB[guid] = list end
+	local e = list[key]
+	if not e then e = { kind = kind } list[key] = e end
+	return e
+end
+
+local function ScanUnitAuras(guid, unit, now)
+	if unitAuraScanTime[guid] and now - unitAuraScanTime[guid] < 0.2 then return end
+	unitAuraScanTime[guid] = now
+	local list = auraDB[guid]
+	if not list then list = {} auraDB[guid] = list end
+	for _, e in pairs(list) do e.seen = false end
+
+	local filter
+	if db.debuffMode ~= "all" then filter = "PLAYER" end
+	for i = 1, 40 do
+		local name, _, icon, count, dtype, duration, expires, _, _, _, spellID = UnitDebuff(unit, i, filter)
+		if not name then break end
+		local e = GetEntry(guid, "d" .. (spellID or name), "d")
+		e.name, e.icon, e.count, e.dtype = name, icon, count or 0, dtype
+		e.duration, e.expires, e.seen = duration or 0, expires or 0, true
+		if duration and duration > 0 and spellID then durCache[spellID] = duration end
+	end
+
+	if db.buffMode ~= "off" and UnitCanAttack("player", unit) then
+		for i = 1, 40 do
+			local name, _, icon, count, dtype, duration, expires, _, stealable, _, spellID = UnitBuff(unit, i)
+			if not name then break end
+			if db.buffMode == "all" or stealable then
+				local e = GetEntry(guid, "b" .. (spellID or name), "b")
+				e.name, e.icon, e.count, e.dtype = name, icon, count or 0, dtype
+				e.stealable = stealable and true or false
+				e.duration, e.expires, e.seen = duration or 0, expires or 0, true
+				if duration and duration > 0 and spellID then durCache[spellID] = duration end
+			end
+		end
+	end
+
+	for key, e in pairs(list) do
+		if not e.seen then list[key] = nil end
+	end
+	InvalidateAuraView(guid)
+end
+
+local function OnCombatLog(_, _, _, sub, _, srcGUID, _, _, _, dstGUID, _, dstFlags, _, spellID, spellName, _, auraType, amount)
+	if sub == "UNIT_DIED" or sub == "UNIT_DESTROYED" then
+		auraDB[dstGUID] = nil
+		InvalidateAuraView(dstGUID)
+		unitAuraScanTime[dstGUID] = nil
+		return
+	end
+	if not dstGUID or not sub:find("^SPELL_AURA_") then return end
+	auraViewCache[dstGUID] = nil
+	local kind
+	if auraType == "DEBUFF" then
+		if srcGUID == playerGUID or db.debuffMode == "all" then kind = "d" end
+	elseif auraType == "BUFF" then
+		if db.buffMode ~= "off" and dstFlags and bit.band(dstFlags, HOSTILE_FLAG) ~= 0 then kind = "b" end
+	end
+	if not kind then return end
+	local key = kind .. spellID
+	if sub == "SPELL_AURA_APPLIED" or sub == "SPELL_AURA_REFRESH" then
+		local e = GetEntry(dstGUID, key, kind)
+		local dur = durCache[spellID]
+		e.name, e.icon = spellName, select(3, GetSpellInfo(spellID))
+		e.count = e.count or 1
+		e.duration = dur or 0
+		e.expires = dur and (GetTime() + dur) or 0
+	elseif sub == "SPELL_AURA_APPLIED_DOSE" or sub == "SPELL_AURA_REMOVED_DOSE" then
+		local list = auraDB[dstGUID]
+		local e = list and list[key]
+		if e then e.count = amount or e.count end
+	elseif sub == "SPELL_AURA_REMOVED" then
+		local list = auraDB[dstGUID]
+		if list then list[key] = nil end
+	end
+end
+
+local function PurgeAuras()
+	local now = GetTime()
+	for guid, list in pairs(auraDB) do
+		local any = false
+		for key, e in pairs(list) do
+			if e.expires and e.expires > 0 and e.expires < now - 1 then list[key] = nil else any = true end
+		end
+		if not any then
+			auraDB[guid] = nil
+			auraViewCache[guid] = nil
+			unitAuraScanTime[guid] = nil
+		end
+	end
+end
+
+-- ===================================================================== plate parsing
+local plates, platesSeen, platesRejected = {}, {}, {}
+
+local function FirstOfType(objType, ...)
+	for i = 1, select("#", ...) do
+		local o = select(i, ...)
+		if o and o.GetObjectType and o:GetObjectType() == objType then return o, i end
+	end
+end
+
+local function ResolveParts(plate)
+	local barFrame, nameFrame = plate:GetChildren()
+	if not barFrame then return nil, "plate has no children" end
+	if not barFrame.GetChildren then return nil, "first child is not a frame" end
+	local healthbar, castbar = barFrame:GetChildren()
+	if not (healthbar and castbar and healthbar:GetObjectType() == "StatusBar" and castbar:GetObjectType() == "StatusBar") then
+		return nil, "barFrame does not contain two StatusBars (layout differs from 5.x)"
+	end
+	local threat, border, highlight, _, boss, raid, dragon = barFrame:GetRegions()
+	local level = FirstOfType("FontString", barFrame:GetRegions())
+	local nameFS = nameFrame and nameFrame.GetRegions and FirstOfType("FontString", nameFrame:GetRegions())
+	if not nameFS then
+		nameFS = FirstOfType("FontString", plate:GetRegions())
+	end
+	if not nameFS then return nil, "could not find the name text" end
+	local _, _, cshield, cicon = castbar:GetRegions()
+	local cname = FirstOfType("FontString", castbar:GetRegions())
+	return {
+		barFrame = barFrame, nameFrame = nameFrame, healthbar = healthbar, castbar = castbar,
+		threat = threat, border = border, highlight = highlight, level = level,
+		boss = boss, raid = raid, dragon = dragon, nameText = nameFS,
+		castShield = cshield, castIcon = cicon, castName = cname,
+	}
+end
+
+local function IsNamePlate(frame)
+	local name = frame:GetName()
+	if name then return name:match("^NamePlate%d+$") ~= nil end
+	local region = frame:GetRegions()
+	if region and region.GetObjectType and region:GetObjectType() == "Texture" then
+		local tex = region:GetTexture()
+		return type(tex) == "string" and tex:lower():find("nameplate%-border") ~= nil
+	end
+	return false
+end
+
+-- ===================================================================== plate widgets
+local BACKDROP = { edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 }
+local ROUND_BAR_TEXTURE = "Interface\\AddOns\\FISHPLATES\\images\\healthbar\\round_base.blp"
+local ROUND_BORDER_TEXTURES = {
+	[1] = "Interface\\AddOns\\FISHPLATES\\images\\healthbar\\round_border_1px.blp",
+	[2] = "Interface\\AddOns\\FISHPLATES\\images\\healthbar\\round_border_2px.blp",
+	[3] = "Interface\\AddOns\\FISHPLATES\\images\\healthbar\\round_border_3px.blp",
+}
+
+local function MakeBar(parent)
+	local bar = CreateFrame("StatusBar", nil, parent)
+	bar:SetMinMaxValues(0, 1)
+	bar:SetValue(1)
+	bar.bg = bar:CreateTexture(nil, "BACKGROUND")
+	bar.bg:SetAllPoints(bar)
+	bar.bg:SetTexture(0, 0, 0, 0.6)
+	bar.border = CreateFrame("Frame", nil, bar)
+	bar.border:SetPoint("TOPLEFT", -1, 1)
+	bar.border:SetPoint("BOTTOMRIGHT", 1, -1)
+	bar.border:SetBackdrop(BACKDROP)
+	bar.border:SetBackdropBorderColor(0, 0, 0, 1)
+	bar.roundBorder = bar:CreateTexture(nil, "OVERLAY")
+	bar.roundBorder:SetAllPoints(bar)
+	bar.roundBorder:Hide()
+	return bar
+end
+
+local function BuildPlate(plate, parts)
+	local P = parts
+	P.plate = plate
+	local c = CreateFrame("Frame", nil, plate)
+	P.c = c
+	c.health = MakeBar(c)
+	c.health:SetAllPoints(c)
+	c.overlay = CreateFrame("Frame", nil, c)
+	c.overlay:SetAllPoints(c)
+	c.overlay:SetFrameLevel(c.health:GetFrameLevel() + 4)
+	c.name = c.overlay:CreateFontString(nil, "OVERLAY")
+	c.hp = c.overlay:CreateFontString(nil, "OVERLAY")
+	c.hp:SetJustifyH("CENTER")
+	c.lvl = c.overlay:CreateFontString(nil, "OVERLAY")
+	c.lvl:SetJustifyH("LEFT")
+
+	c.cast = MakeBar(c)
+	c.cast:Hide()
+	c.castText = c.cast:CreateFontString(nil, "OVERLAY")
+	c.castText:SetJustifyH("LEFT")
+	c.castTime = c.cast:CreateFontString(nil, "OVERLAY")
+	c.castTime:SetJustifyH("RIGHT")
+	c.castIconTex = c.cast:CreateTexture(nil, "ARTWORK")
+	c.castIconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+	c.raidTex = c.overlay:CreateTexture(nil, "OVERLAY")
+	c.raidTex:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcons")
+	c.raidTex:Hide()
+	c.skullTex = c.overlay:CreateTexture(nil, "OVERLAY")
+	c.skullTex:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+	c.skullTex:Hide()
+
+	-- Target arrows are placed on either side of the bar.
+	c.arrowL = c.overlay:CreateTexture(nil, "OVERLAY")
+	c.arrowL:SetRotation(-math.pi / 2)
+	c.arrowL:Hide()
+	c.arrowR = c.overlay:CreateTexture(nil, "OVERLAY")
+	c.arrowR:SetRotation(math.pi / 2)
+	c.arrowR:Hide()
+
+	c.auras = {}
+	P.lastName = nil
+end
+
+local function GetAuraFrame(c, i)
+	local a = c.auras[i]
+	if a then return a end
+	a = CreateFrame("Frame", nil, c.overlay)
+	a.icon = a:CreateTexture(nil, "ARTWORK")
+	a.icon:SetAllPoints(a)
+	a.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	a.border = CreateFrame("Frame", nil, a)
+	a.border:SetPoint("TOPLEFT", -1, 1)
+	a.border:SetPoint("BOTTOMRIGHT", 1, -1)
+	a.border:SetBackdrop(BACKDROP)
+	a.border:SetBackdropBorderColor(0, 0, 0, 1)
+	a.textFrame = CreateFrame("Frame", nil, a)
+	a.textFrame:SetAllPoints(a)
+	a.textFrame:SetFrameLevel(a:GetFrameLevel() + 3)
+	a.time = a.textFrame:CreateFontString(nil, "OVERLAY")
+	a.time:SetPoint("CENTER", a, "CENTER", 0, 0)
+	a.count = a.textFrame:CreateFontString(nil, "OVERLAY")
+	a.count:SetPoint("BOTTOMRIGHT", a, "BOTTOMRIGHT", 1, 0)
+	c.auras[i] = a
+	return a
+end
+
+local function StyleAuraFonts(a)
+	SetFont(a.time, Sized("auraTextSize"))
+	SetFont(a.count, max(8, floor(Sized("auraTextSize") * 0.8)))
+end
+
+-- Centre the aura row above the bar. c.auraN = nil forces a re-place.
+local function PlaceAuras(c, n, showHealthText)
+	if c.auraN == n and c.auraHealthTextShown == showHealthText then return end
+	c.auraN, c.auraHealthTextShown = n, showHealthText
+	local size, gap = db.auraSize, db.auraGap
+	local wide = db.auraShape == "wide"
+	local height = wide and floor(size * 0.7 + 0.5) or size
+	local total = n * size + (n - 1) * gap
+	local yoff = 5 + db.auraYOffset
+	if db.showName and db.namePos == "above" then yoff = yoff + Sized("nameSize") + 2 end
+	if showHealthText and db.healthTextPosition == "above" then
+		yoff = yoff + Sized("hpSize") + 5
+	end
+	for i = 1, n do
+		local a = c.auras[i]
+		a:SetSize(size, height)
+		if wide then a.icon:SetTexCoord(0.08, 0.92, 0.2, 0.8) else a.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+		a:ClearAllPoints()
+		a:SetPoint("BOTTOMLEFT", c, "TOP", -total / 2 + (i - 1) * (size + gap), yoff)
+		StyleAuraFonts(a)
+	end
+end
+
+local function ApplyNameAnchor(P)
+	local c = P.c
+	c.name:ClearAllPoints()
+	c.name:SetJustifyH("CENTER")
+	c.name:SetWidth(db.nameWidth)
+	if P.nameOnly then
+		c.name:SetPoint("CENTER", c, "CENTER", db.nameOffsetX, db.nameOffsetY)
+	elseif db.namePos == "above" then
+		local yOffset = 3 + db.nameOffsetY
+		if db.healthTextPosition == "above" then yOffset = yOffset + Sized("hpSize") + 6 end
+		c.name:SetPoint("BOTTOM", c, "TOP", db.nameOffsetX, yOffset)
+	else
+		c.name:SetPoint("TOP", c, "BOTTOM", db.nameOffsetX, -3 + db.nameOffsetY)
+	end
+end
+
+-- Everything UpdatePlate remembers to avoid redundant widget calls.
+local CACHE_KEYS = {
+	"lastNameText", "nameAnchorKey", "nameOnly", "healthVisible", "lastHealthFraction",
+	"healthColorR", "healthColorG", "healthColorB", "lastHealthText", "hpColorR", "hpColorG", "hpColorB",
+	"lastLevelText", "levelColorR", "levelColorG", "levelColorB", "nameColorR", "nameColorG", "nameColorB",
+	"bgR", "bgG", "bgB", "bgA", "bgShape", "borderColorR", "borderColorG", "borderColorB",
+	"lastScale", "lastAlpha", "arrowsShown", "castProgress", "castColorR", "castColorG", "castColorB",
+	"lastCastName", "lastCastTime", "castIconTexture", "raidLeft", "nextAuraUpdate", "aurasHidden",
+}
+
+local function LayoutPlate(plate, inCombat)
+	local P = plate.PL
+	if not P then return end
+	local c = P.c
+	inCombat = inCombat and true or false
+	local width = inCombat and db.combatWidth or db.width
+	local height = inCombat and db.combatHeight or db.height
+	local tex = ResolveMedia("statusbar", db.texture, defaults.texture)
+	c:SetSize(width, height)
+	c:ClearAllPoints()
+	c:SetPoint("CENTER", plate, "CENTER", 0, P.preview and 0 or db.yOffset)
+
+	if db.barShape == "rounded" then
+		c.health:SetStatusBarTexture(ROUND_BAR_TEXTURE)
+		c.health.border:Hide()
+		if db.borderSize > 0 then
+			local borderIndex = min(3, max(1, floor(db.borderSize + 0.5)))
+			c.health.roundBorder:SetTexture(ROUND_BORDER_TEXTURES[borderIndex])
+			c.health.roundBorder:SetVertexColor(0, 0, 0, 1)
+			c.health.roundBorder:Show()
+		else
+			c.health.roundBorder:Hide()
+		end
+	else
+		c.health:SetStatusBarTexture(tex)
+		c.health.roundBorder:Hide()
+		if db.borderSize > 0 then
+			c.health.border:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = db.borderSize })
+			c.health.border:Show()
+		else
+			c.health.border:Hide()
+		end
+	end
+	c.cast:SetStatusBarTexture(tex)
+	c.health.bg:SetVertexColor(1, 1, 1, 1)
+	c.cast:SetSize(width + db.castExtraWidth, db.castHeight)
+	c.cast:ClearAllPoints()
+	-- cast bar sits under the name when the name is below the bar
+	local castY = (db.namePos == "above" or not db.showName) and -4 or -(Sized("nameSize") + 8)
+	c.cast:SetPoint("TOP", c, "BOTTOM", db.castOffsetX, castY + db.castOffsetY)
+	c.castIconTex:SetSize(db.castHeight + 2, db.castHeight + 2)
+	c.castIconTex:ClearAllPoints()
+	if db.castIconSide == "right" then
+		c.castIconTex:SetPoint("LEFT", c.cast, "RIGHT", 3, 0)
+	else
+		c.castIconTex:SetPoint("RIGHT", c.cast, "LEFT", -3, 0)
+	end
+
+	SetFont(c.name, Sized("nameSize"))
+	SetFont(c.hp, Sized("hpSize"))
+	SetFont(c.lvl, db.fontSize)
+	SetFont(c.castText, Sized("castTextSize"))
+	SetFont(c.castTime, Sized("castTextSize"))
+
+	local arrowTexture = "Interface\\AddOns\\FISHPLATES\\Arrows\\" .. (db.arrow or defaults.arrow) .. ".tga"
+	c.arrowL:SetTexture(arrowTexture)
+	c.arrowR:SetTexture(arrowTexture)
+	c.hp:ClearAllPoints()
+	if db.healthTextPosition == "above" then
+		c.hp:SetPoint("BOTTOM", c, "TOP", db.healthTextOffsetX, 3 + db.healthTextOffsetY)
+	elseif db.healthTextPosition == "below" then
+		c.hp:SetPoint("TOP", c, "BOTTOM", db.healthTextOffsetX, -3 + db.healthTextOffsetY)
+	elseif db.healthTextPosition == "left" then
+		c.hp:SetPoint("LEFT", c, "LEFT", 3 + db.healthTextOffsetX, db.healthTextOffsetY)
+	elseif db.healthTextPosition == "right" then
+		c.hp:SetPoint("RIGHT", c, "RIGHT", -3 + db.healthTextOffsetX, db.healthTextOffsetY)
+	else
+		c.hp:SetPoint("CENTER", c, "CENTER", db.healthTextOffsetX, db.healthTextOffsetY)
+	end
+	c.lvl:ClearAllPoints()
+	c.lvl:SetPoint("LEFT", c, "LEFT", 2, 0)
+	c.castText:ClearAllPoints()
+	c.castText:SetPoint("LEFT", c.cast, "LEFT", 2, 0)
+	c.castText:SetPoint("RIGHT", c.castTime, "LEFT", -2, 0)
+	c.castTime:ClearAllPoints()
+	c.castTime:SetPoint("RIGHT", c.cast, "RIGHT", -2, 0)
+
+	local ar = height + 12
+	c.arrowL:SetSize(ar, ar); c.arrowR:SetSize(ar, ar)
+	c.arrowL:ClearAllPoints(); c.arrowL:SetPoint("RIGHT", c, "LEFT", 2, 0)
+	c.arrowR:ClearAllPoints(); c.arrowR:SetPoint("LEFT", c, "RIGHT", -2, 0)
+
+	c.raidTex:SetSize(db.raidSize, db.raidSize)
+	c.raidTex:ClearAllPoints()
+	if db.raidPos == "right" then
+		c.raidTex:SetPoint("LEFT", c, "RIGHT", ar + 2, 0)
+	elseif db.raidPos == "top" then
+		c.raidTex:SetPoint("BOTTOM", c, "TOP", 0, db.auraSize + db.fontSize + 14)
+	else
+		c.raidTex:SetPoint("RIGHT", c, "LEFT", -ar - 2, 0)
+	end
+	c.skullTex:SetSize(height + 6, height + 6)
+	c.skullTex:ClearAllPoints()
+	c.skullTex:SetPoint("LEFT", c, "RIGHT", ar + 2, 0)
+
+	-- BUG FIX: SetBackdrop resets the border to white, so every cache must be dropped.
+	for _, key in ipairs(CACHE_KEYS) do P[key] = nil end
+	c.auraN = nil
+	P.layoutCombat = inCombat
+end
+
+local function HideBlizzard(P)
+	local inCombat = InCombatLockdown and InCombatLockdown()
+	local function kill(f)
+		if not f then return end
+		if db.hideMode == "alpha" or inCombat then
+			if f:GetAlpha() ~= 0 then f:SetAlpha(0) end
+		elseif f:IsShown() then
+			f:Hide()
+		end
+	end
+	kill(P.barFrame)
+	kill(P.nameFrame)
+end
+
+local function SkinPlate(plate)
+	if platesSeen[plate] then return end
+	local parts, why = ResolveParts(plate)
+	if not parts then
+		if not platesRejected[plate] then
+			platesRejected[plate] = true
+			PL.badPlates = (PL.badPlates or 0) + 1
+			PL.lastReason = why
+		end
+		return
+	end
+	platesSeen[plate] = true
+	plate.PL = parts
+	BuildPlate(plate, parts)
+	LayoutPlate(plate, UnitAffectingCombat("player"))
+	HideBlizzard(parts)
+	local function rehide() HideBlizzard(parts) end
+	if parts.barFrame then parts.barFrame:HookScript("OnShow", rehide) end
+	if parts.nameFrame then parts.nameFrame:HookScript("OnShow", rehide) end
+	plate:HookScript("OnShow", function(self)
+		if self.PL then HideBlizzard(self.PL) end
+	end)
+	plate:HookScript("OnHide", function(self)
+		local P = self.PL
+		if P then P.guid, P.lastName, P.unit, P.isTarget = nil, nil, nil, false end
+	end)
+	plates[#plates + 1] = plate
+end
+
+-- ===================================================================== per-plate update
+local sideCache = {}     -- [name] = true if friendly, false if attackable (learned from target/mouseover)
+local groupClasses = {}
+PL.showFriends = false
+local classColorSyncPending = false
+local friendlyNameplateSyncPending = false
+local function SyncFriendlyNameplates()
+	if InCombatLockdown and InCombatLockdown() then
+		friendlyNameplateSyncPending = true
+		return
+	end
+	friendlyNameplateSyncPending = false
+	local enabled = db.showFriendlyPlates and 1 or 0
+	if GetCVar("nameplateShowFriends") ~= nil then
+		SetCVar("nameplateShowFriends", enabled)
+	end
+	PL.showFriends = enabled == 1
+end
+
+local function SyncFriendlyClassColor()
+	if InCombatLockdown and InCombatLockdown() then
+		classColorSyncPending = true
+		return
+	end
+	classColorSyncPending = false
+	local enabled = 1
+	for _, cvar in ipairs({
+		"ShowClassColorInFriendlyNameplate",
+		"nameplateShowFriendlyClassColor",
+		"ShowClassColorInNameplate",
+	}) do
+		if GetCVar(cvar) ~= nil then
+			SetCVar(cvar, enabled)
+		end
+	end
+end
+
+local function RefreshGroupClasses()
+	groupClasses = {}
+	local function remember(unit)
+		if not UnitExists(unit) or not UnitIsPlayer or not UnitIsPlayer(unit) then return end
+		local name = UnitName(unit)
+		local _, class = UnitClass(unit)
+		if name and class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class] then
+			groupClasses[name] = class
+			sideCache[name] = true
+		end
+	end
+	remember("player")
+	for i = 1, 4 do remember("party" .. i) end
+	for i = 1, 40 do remember("raid" .. i) end
+end
+
+local function IsFriendly(kind, name)
+	if kind == "friendly" or kind == "player" then return true end
+	if kind == "class" then
+		-- Class-coloured plates are ambiguous. If friendly plates are off, it must be an enemy.
+		if not PL.showFriends then return false end
+		local known = sideCache[name]
+		return known ~= false
+	end
+	return false
+end
+
+local function MatchUnit(plate, P, name)
+	local unit
+	if P.preview then
+		P.unit, P.guid, P.isTarget = nil, "preview", P.fakeTarget
+		return
+	end
+	P.isTarget = false
+	if UnitExists("target") and plate:GetAlpha() >= 0.99 and UnitName("target") == name then
+		unit = "target"
+		P.isTarget = true
+	elseif UnitExists("mouseover") and P.highlight and P.highlight:IsShown() and UnitName("mouseover") == name then
+		unit = "mouseover"
+	end
+	P.unit = unit
+	if unit then
+		P.guid = UnitGUID(unit)
+		sideCache[name] = not UnitCanAttack("player", unit)
+	end
+end
+
+local function SortAuras(a, b)
+	if a.kind ~= b.kind then return a.kind == "d" end   -- debuffs first
+	local ea, eb = a.expires or 0, b.expires or 0
+	if ea == 0 and eb == 0 then
+		return (a.name or "") < (b.name or "")
+	end
+	if ea == 0 then return false end
+	if eb == 0 then return true end
+	return ea < eb
+end
+
+local function GetSortedAuras(guid, now)
+	local cached = auraViewCache[guid]
+	if cached and now < cached.nextUpdate and cached.buffMode == db.buffMode
+		and cached.debuffMode == db.debuffMode then
+		return cached.list
+	end
+	local view = cached and cached.list or {}
+	wipe(view)
+	local list = auraDB[guid]
+	if list then
+		for _, e in pairs(list) do
+			local live = not (e.expires and e.expires > 0 and e.expires < now)
+			local wanted = e.kind ~= "b" or db.buffMode == "all" or (db.buffMode == "stealable" and e.stealable)
+				if e.name and db.auraBlacklist[e.name:lower()] then wanted = false end
+			if live and wanted then view[#view + 1] = e end
+		end
+		table.sort(view, SortAuras)
+	end
+	if not cached then
+		cached = {}
+		auraViewCache[guid] = cached
+	end
+	cached.list = view
+	cached.nextUpdate = now + 0.2
+	cached.buffMode, cached.debuffMode = db.buffMode, db.debuffMode
+	return view
+end
+
+local function AuraBorderColor(e)
+	if e.kind == "b" then
+		if e.stealable then return 1, 0.85, 0.2 end
+		return 0.2, 0.6, 1
+	end
+	local col = DebuffTypeColor and DebuffTypeColor[e.dtype or "none"]
+	if col then return col.r, col.g, col.b end
+	return 0.8, 0.1, 0.1
+end
+
+local function HideAuras(c)
+	for _, a in ipairs(c.auras) do
+		if a:IsShown() then a:Hide() end
+	end
+end
+
+local function SetBarBackground(P, r, g, b, a)
+	if P.bgR == r and P.bgG == g and P.bgB == b and P.bgA == a and P.bgShape == db.barShape then return end
+	P.bgR, P.bgG, P.bgB, P.bgA = r, g, b, a
+	P.bgShape = db.barShape
+	if db.barShape == "rounded" then
+		P.c.health.bg:SetTexture(ROUND_BAR_TEXTURE)
+		P.c.health.bg:SetVertexColor(r, g, b)
+		P.c.health.bg:SetAlpha(a)
+	else
+		P.c.health.bg:SetTexture(r, g, b, a)
+	end
+end
+
+local function SetCachedText(P, key, fontString, text)
+	if P[key] == text then return end
+	P[key] = text
+	fontString:SetText(text)
+end
+
+local function SetFrameShown(P, key, frame, shown)
+	if P[key] == shown then return end
+	P[key] = shown
+	if shown then frame:Show() else frame:Hide() end
+end
+
+local function UpdateAuras(P, now, showHealthText)
+	local c = P.c
+	if not db.showAuras or not P.guid then
+		if not P.aurasHidden then
+			HideAuras(c)
+			P.aurasHidden = true
+		end
+		P.nextAuraUpdate = nil
+		return
+	end
+	P.aurasHidden = false
+	if P.auraGuid ~= P.guid then
+		P.auraGuid = P.guid
+		P.nextAuraUpdate = nil
+	end
+	if P.nextAuraUpdate and now < P.nextAuraUpdate then return end
+	P.nextAuraUpdate = now + 0.2
+	if P.unit and (not P.nextScan or now >= P.nextScan) then
+		ScanUnitAuras(P.guid, P.unit, now)
+		P.nextScan = now + 0.2
+	end
+	local sortedAuras = GetSortedAuras(P.guid, now)
+	local shown = min(#sortedAuras, db.auraMax)
+	for i = 1, shown do
+		local a = GetAuraFrame(c, i)
+		a.kind = sortedAuras[i].kind
+	end
+	PlaceAuras(c, shown, showHealthText)
+	for i = 1, shown do
+		local e, a = sortedAuras[i], c.auras[i]
+		if a.iconValue ~= e.icon then
+			a.iconValue = e.icon
+			a.icon:SetTexture(e.icon)
+		end
+		local br, bg, bb = AuraBorderColor(e)
+		if a.borderR ~= br or a.borderG ~= bg or a.borderB ~= bb then
+			a.borderR, a.borderG, a.borderB = br, bg, bb
+			a.border:SetBackdropBorderColor(br, bg, bb)
+		end
+		local countText = e.count and e.count > 1 and tostring(e.count) or ""
+		SetCachedText(a, "lastCountText", a.count, countText)
+		if db.auraTimers and e.expires and e.expires > 0 then
+			local left = e.expires - now
+			SetCachedText(a, "lastTimeText", a.time, FormatTime(left))
+			local urgent = left <= 3
+			if a.timeUrgent ~= urgent then
+				a.timeUrgent = urgent
+				if urgent then a.time:SetTextColor(1, 0.25, 0.25) else a.time:SetTextColor(1, 1, 1) end
+			end
+		else
+			SetCachedText(a, "lastTimeText", a.time, "")
+		end
+		if not a:IsShown() then a:Show() end
+	end
+	for i = shown + 1, #c.auras do
+		if c.auras[i]:IsShown() then c.auras[i]:Hide() end
+	end
+end
+
+local function UpdateCast(P, now)
+	local c, cb = P.c, P.castbar
+	if not db.showCast or not cb:IsShown() then
+		if P.castVisible then c.cast:Hide(); P.castVisible = false end
+		if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
+		return
+	end
+	local lo, hi = cb:GetMinMaxValues()
+	local val = cb:GetValue()
+	local span = hi - lo
+	if span <= 0 then
+		if P.castVisible then c.cast:Hide(); P.castVisible = false end
+		if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
+		return
+	end
+	local progress = (val - lo) / span
+	if P.castProgress ~= progress then
+		P.castProgress = progress
+		c.cast:SetValue(progress)
+	end
+	local nu = P.castShield and P.castShield:IsShown()
+	local col = nu and db.colors.castNoInterrupt or db.colors.cast
+	if P.castColorR ~= col[1] or P.castColorG ~= col[2] or P.castColorB ~= col[3] then
+		P.castColorR, P.castColorG, P.castColorB = col[1], col[2], col[3]
+		c.cast:SetStatusBarColor(col[1], col[2], col[3])
+	end
+	SetCachedText(P, "lastCastName", c.castText, P.castName and P.castName:GetText() or "")
+	if P.castIcon and db.castIcon then
+		local tex = P.castIcon:GetTexture()
+		if tex then
+			if P.castIconTexture ~= tex then
+				P.castIconTexture = tex
+				c.castIconTex:SetTexture(tex)
+			end
+			if not P.castIconVisible then
+				P.castIconVisible = true
+				c.castIconTex:Show()
+			end
+		else
+			if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
+		end
+	else
+		if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
+	end
+	if db.castTimer then
+		local remaining
+		if span > 1000 then
+			remaining = (hi - val) / 1000
+		elseif hi > 100000 then
+			remaining = (hi - now) / 1000
+		else
+			remaining = hi - val
+		end
+		if remaining < 0 then remaining = 0 end
+		SetCachedText(P, "lastCastTime", c.castTime, format("%.1f", remaining))
+	else
+		SetCachedText(P, "lastCastTime", c.castTime, "")
+	end
+	if not P.castVisible then
+		P.castVisible = true
+		c.cast:Show()
+	end
+end
+
+local function UpdateRaidIcons(P)
+	local c = P.c
+	if P.raid and P.raid:IsShown() then
+		local left, right, top, bottom = P.raid:GetTexCoord()
+		if P.raidLeft ~= left or P.raidRight ~= right or P.raidTop ~= top or P.raidBottom ~= bottom then
+			P.raidLeft, P.raidRight, P.raidTop, P.raidBottom = left, right, top, bottom
+			c.raidTex:SetTexCoord(left, right, top, bottom)
+		end
+		if not P.raidIconVisible then
+			P.raidIconVisible = true
+			c.raidTex:Show()
+		end
+	else
+		if P.raidIconVisible then
+			P.raidIconVisible = false
+			c.raidTex:Hide()
+		end
+	end
+	local showSkull = P.boss and P.boss:IsShown() and not P.nameOnly
+	if P.skullVisible ~= showSkull then
+		P.skullVisible = showSkull
+		if showSkull then c.skullTex:Show() else c.skullTex:Hide() end
+	end
+end
+
+local function SetPlateScale(P, scale)
+	if P.lastScale == scale then return end
+	P.lastScale = scale
+	P.c:SetScale(scale)
+end
+
+local function SetPlateAlpha(P)
+	local fade
+	if P.preview then fade = P.fakeOther else fade = not P.isTarget and UnitExists("target") end
+	local alpha = fade and db.nonTargetAlpha or 1
+	if P.lastAlpha ~= alpha then
+		P.lastAlpha = alpha
+		P.c:SetAlpha(alpha)
+	end
+end
+
+local function SetTargetArrows(P, shown)
+	if P.arrowsShown == shown then return end
+	P.arrowsShown = shown
+	if shown then
+		P.c.arrowL:Show(); P.c.arrowR:Show()
+	else
+		P.c.arrowL:Hide(); P.c.arrowR:Hide()
+	end
+end
+
+local function UpdatePlate(plate, now, inCombat)
+	local P = plate.PL
+	local c = P.c
+	if P.layoutCombat ~= inCombat then LayoutPlate(plate, inCombat) end
+	HideBlizzard(P)
+	local name = P.nameText:GetText() or ""
+	if name ~= P.lastName then
+		P.lastName = name
+		P.guid, P.nextScan = nil, nil
+		end
+	MatchUnit(plate, P, name)
+	SetPlateAlpha(P)
+
+	local br, bg, bb = P.healthbar:GetStatusBarColor()
+	local kind, class = Classify(br or 1, bg or 0, bb or 0)
+	local nameR, nameG, nameB = P.nameText:GetTextColor()
+	local nameClass = ClassFromColor(nameR, nameG, nameB)
+	local unitPlayer = P.unit and UnitIsPlayer and UnitIsPlayer(P.unit)
+	if unitPlayer then
+		if UnitClass then
+			local _, unitClass = UnitClass(P.unit)
+			if RAID_CLASS_COLORS and RAID_CLASS_COLORS[unitClass] then nameClass = unitClass end
+		end
+		if UnitCanAttack("player", P.unit) then kind = "enemyPlayer" else kind = "class" end
+	elseif not nameClass then
+		nameClass = groupClasses[name]
+	end
+	if nameClass then
+		class = nameClass
+		if kind == "hostile" or kind == "neutral" then
+			kind = "enemyPlayer"
+		elseif kind == "player" or (kind == "friendly" and groupClasses[name]) then
+			kind = "class"
+		end
+	elseif kind == "player" and Classify(nameR, nameG, nameB) == "player" then
+		kind = "player"
+	end
+	local friendly = IsFriendly(kind, name)
+	if P.preview then friendly = P.fakeFriendly end
+	local friendlyPlayer = friendly and (kind == "player" or kind == "class"
+		or (P.unit and UnitIsPlayer and UnitIsPlayer(P.unit))) or false
+	local showTargetDecoration = P.isTarget and not friendlyPlayer
+	local nameOnly = friendly and db.friendlyNameOnly
+	local anchorKey = (nameOnly and "o" or "b") .. db.namePos
+	SetCachedText(P, "lastNameText", c.name, (db.showName or nameOnly) and name or "")
+	if P.nameAnchorKey ~= anchorKey then
+		P.nameAnchorKey, P.nameOnly = anchorKey, nameOnly
+		ApplyNameAnchor(P)
+	end
+	-- name colour
+	local classR, classG, classB = GetClassColor(class)
+	local nameColorR, nameColorG, nameColorB
+	if kind == "class" then
+		if not friendly then
+			local col = db.colors.enemyName
+			nameColorR, nameColorG, nameColorB = col[1], col[2], col[3]
+		elseif db.classColors and classR then
+			nameColorR, nameColorG, nameColorB = classR, classG, classB
+		else
+			local col = db.colors.player
+			nameColorR, nameColorG, nameColorB = col[1], col[2], col[3]
+		end
+	elseif friendly then
+		local col = (kind == "friendly") and db.colors.friendly or db.colors.player
+		nameColorR, nameColorG, nameColorB = col[1], col[2], col[3]
+	elseif kind == "enemyPlayer" then
+		local col = db.colors.enemyName
+		nameColorR, nameColorG, nameColorB = col[1], col[2], col[3]
+	elseif kind == "hostile" then
+		local col = db.colors.enemyName
+		nameColorR, nameColorG, nameColorB = col[1], col[2], col[3]
+	else
+		nameColorR, nameColorG, nameColorB = 1, 1, 1
+	end
+	if P.nameColorR ~= nameColorR or P.nameColorG ~= nameColorG or P.nameColorB ~= nameColorB then
+		P.nameColorR, P.nameColorG, P.nameColorB = nameColorR, nameColorG, nameColorB
+		c.name:SetTextColor(nameColorR, nameColorG, nameColorB)
+	end
+	if nameOnly then
+		-- friendly: the name and nothing else
+		SetFrameShown(P, "healthVisible", c.health, false)
+		if P.castVisible then c.cast:Hide() end
+		P.castVisible, P.castIconVisible = false, false
+		if not P.aurasHidden then HideAuras(c) end
+		P.aurasHidden, P.nextAuraUpdate = true, nil
+		SetTargetArrows(P, false)
+		local bg = db.colors.barBackground
+		SetBarBackground(P, bg[1], bg[2], bg[3], db.backgroundAlpha)
+		SetCachedText(P, "lastHealthText", c.hp, "")
+		SetCachedText(P, "lastLevelText", c.lvl, "")
+		if P.isTarget then
+			SetPlateScale(P, db.targetScale)
+		else
+			SetPlateScale(P, 1)
+		end
+		UpdateRaidIcons(P)
+		return
+	end
+
+	SetFrameShown(P, "healthVisible", c.health, true)
+	local lo, hi = P.healthbar:GetMinMaxValues()
+	local val = P.healthbar:GetValue()
+	local frac = (hi > lo) and ((val - lo) / (hi - lo)) or 1
+	if P.lastHealthFraction ~= frac then
+		P.lastHealthFraction = frac
+		c.health:SetValue(frac)
+	end
+
+	local status = db.threat and ThreatStatus(P.threat) or 0
+	local r, g, b = ComputeColor(P, kind, name, status, inCombat, friendly)
+	if db.execute and not friendly and not db.npcColors[name] and frac * 100 <= db.executeAt then
+		local col = db.colors.execute
+		r, g, b = col[1], col[2], col[3]
+	end
+	if P.healthColorR ~= r or P.healthColorG ~= g or P.healthColorB ~= b then
+		P.healthColorR, P.healthColorG, P.healthColorB = r, g, b
+		c.health:SetStatusBarColor(r, g, b)
+	end
+
+	local showHealthText = db.showHealthText
+		and ((inCombat and db.healthTextInCombat) or (not inCombat and db.healthTextOutOfCombat))
+	if showHealthText then
+		local pct = frac * 100
+		local mode = db.healthTextMode
+		local decimals = min(2, max(0, floor((db.healthTextDecimals or 1) + 0.5)))
+		local healthText
+		if mode == "remaining" or mode == "value" then
+			healthText = Abbrev(val)
+		elseif mode == "currentmax" then
+			healthText = Abbrev(val) .. " / " .. Abbrev(hi)
+		elseif mode == "both" then
+			healthText = Abbrev(val) .. " (" .. FormatPercent(pct, decimals) .. ")"
+		elseif mode == "precise" then
+			healthText = FormatPercent(pct, decimals)
+		else
+			healthText = FormatPercent(pct, 0)
+		end
+		SetCachedText(P, "lastHealthText", c.hp, healthText)
+		local textColor = db.colors.healthText
+		if P.hpColorR ~= textColor[1] or P.hpColorG ~= textColor[2] or P.hpColorB ~= textColor[3] then
+			P.hpColorR, P.hpColorG, P.hpColorB = textColor[1], textColor[2], textColor[3]
+			c.hp:SetTextColor(textColor[1], textColor[2], textColor[3])
+		end
+	else
+		SetCachedText(P, "lastHealthText", c.hp, "")
+	end
+
+	if db.showLevel and P.level then
+		local text = P.level:GetText() or ""
+		if P.dragon and P.dragon:IsShown() then text = text .. "+" end
+		local lr, lg, lb = P.level:GetTextColor()
+		SetCachedText(P, "lastLevelText", c.lvl, text)
+		lr, lg, lb = lr or 1, lg or 1, lb or 1
+		if P.levelColorR ~= lr or P.levelColorG ~= lg or P.levelColorB ~= lb then
+			P.levelColorR, P.levelColorG, P.levelColorB = lr, lg, lb
+			c.lvl:SetTextColor(lr, lg, lb)
+		end
+	else
+		SetCachedText(P, "lastLevelText", c.lvl, "")
+	end
+	UpdateRaidIcons(P)
+
+	local bg = db.colors.barBackground
+	if P.isTarget and showTargetDecoration and db.targetBackground then bg = db.colors.targetBackground end
+	SetBarBackground(P, bg[1], bg[2], bg[3], db.backgroundAlpha)
+	SetPlateScale(P, P.isTarget and db.targetScale or 1)
+	SetTargetArrows(P, P.isTarget and db.targetArrows or false)
+
+	local border = db.colors.border
+	if P.isTarget then
+		border = db.colors.targetBorder
+	elseif P.highlight and P.highlight:IsShown() then
+		border = db.colors.hoverBorder
+	end
+	if P.borderColorR ~= border[1] or P.borderColorG ~= border[2] or P.borderColorB ~= border[3] then
+		P.borderColorR, P.borderColorG, P.borderColorB = border[1], border[2], border[3]
+		c.health.border:SetBackdropBorderColor(border[1], border[2], border[3], 1)
+		c.health.roundBorder:SetVertexColor(border[1], border[2], border[3], 1)
+	end
+
+	UpdateCast(P, now)
+	UpdateAuras(P, now, showHealthText)
+end
+
+-- ===================================================================== driver
+local driver = CreateFrame("Frame")
+local numChildren, acc, purgeAcc, cvarAcc = 0, 0, 0, 0
+local plateCursor = 1
+local reported = {}
+
+local function Scan()
+	local n = WorldFrame:GetNumChildren()
+	if n == numChildren then return end
+	for i = numChildren + 1, n do
+		local f = select(i, WorldFrame:GetChildren())
+		if f and IsNamePlate(f) then SkinPlate(f) end
+	end
+	numChildren = n
+end
+
+local function OnUpdate(_, elapsed)
+	acc = acc + elapsed
+	purgeAcc = purgeAcc + elapsed
+	cvarAcc = cvarAcc + elapsed
+	if acc < 0.05 then return end
+	acc = 0
+	Scan()
+	if cvarAcc > 1 then cvarAcc = 0 PL.showFriends = (GetCVar("nameplateShowFriends") == "1") end
+	if purgeAcc > 20 then purgeAcc = 0 PurgeAuras() end
+	local now = GetTime()
+	local inCombat = UnitAffectingCombat("player") and true or false
+	local plateCount = #plates
+	local batchSize = min(plateCount, max(1, math.ceil(plateCount / 2)))
+	for _ = 1, batchSize do
+		if plateCursor > plateCount then plateCursor = 1 end
+		local plate = plates[plateCursor]
+		plateCursor = plateCursor + 1
+		if plate:IsShown() then
+			local ok, err = pcall(UpdatePlate, plate, now, inCombat)
+			if not ok and not reported[err] then
+				reported[err] = true
+				Print("error: " .. tostring(err))
+			end
+		end
+	end
+end
+
+function PL.ApplyAll()
+	if not db then return end
+	RefreshRole()
+	wipe(auraViewCache)
+	local inCombat = InCombatLockdown and InCombatLockdown()
+	local combatDimensions = UnitAffectingCombat("player") and true or false
+	for i = 1, #plates do
+		LayoutPlate(plates[i], combatDimensions)
+		local P = plates[i].PL
+		HideBlizzard(P)
+		if not inCombat then
+			if db.hideMode == "alpha" then
+				P.barFrame:Show(); P.nameFrame:Show()
+				P.barFrame:SetAlpha(0); P.nameFrame:SetAlpha(0)
+			else
+				P.barFrame:SetAlpha(1); P.nameFrame:SetAlpha(1)
+				P.barFrame:Hide(); P.nameFrame:Hide()
+			end
+		end
+	end
+	if PL.preview then LayoutPlate(PL.preview, PL.preview.state.combat) end
+end
+
+-- ===================================================================== text window (dump)
+local textWin
+function PL.ShowText(title, text)
+	if not textWin then
+		local w = CreateFrame("Frame", "FISHPLATESTextWin", UIParent)
+		w:SetSize(700, 420); w:SetPoint("CENTER"); w:SetFrameStrata("DIALOG")
+		w:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+			edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", tile = true, tileSize = 32, edgeSize = 32,
+			insets = { left = 11, right = 12, top = 12, bottom = 11 } })
+		w:EnableMouse(true); w:SetMovable(true); w:RegisterForDrag("LeftButton")
+		w:SetScript("OnDragStart", w.StartMoving); w:SetScript("OnDragStop", w.StopMovingOrSizing)
+		w.title = w:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+		w.title:SetPoint("TOP", 0, -16)
+		local close = CreateFrame("Button", nil, w, "UIPanelCloseButton")
+		close:SetPoint("TOPRIGHT", -4, -4)
+		local scroll = CreateFrame("ScrollFrame", "FISHPLATESTextScroll", w, "UIPanelScrollFrameTemplate")
+		scroll:SetPoint("TOPLEFT", 20, -40); scroll:SetPoint("BOTTOMRIGHT", -40, 20)
+		local edit = CreateFrame("EditBox", nil, scroll)
+		edit:SetMultiLine(true); edit:SetFontObject(ChatFontNormal); edit:SetWidth(630)
+		edit:SetAutoFocus(false)
+		edit:SetScript("OnEscapePressed", function() w:Hide() end)
+		scroll:SetScrollChild(edit)
+		w.edit = edit
+		textWin = w
+	end
+	textWin.title:SetText(title)
+	textWin.edit:SetText(text)
+	textWin:Show()
+	textWin.edit:SetFocus()
+	textWin.edit:HighlightText()
+end
+
+local function DumpFrame(f, indent, out, depth)
+	if depth > 5 then return end
+	local nm = f:GetName() or "-"
+	out[#out + 1] = format("%s%s name=%s shown=%s alpha=%.2f children=%d regions=%d", indent, f:GetObjectType(), nm,
+		tostring(f:IsShown()), f:GetAlpha(), f:GetNumChildren(), f:GetNumRegions())
+	if f.GetMinMaxValues then
+		local lo, hi = f:GetMinMaxValues()
+		out[#out + 1] = format("%s  values: min=%s max=%s value=%s", indent, tostring(lo), tostring(hi), tostring(f:GetValue()))
+	end
+	for i, r in ipairs({ f:GetRegions() }) do
+		local ot = r:GetObjectType()
+		local extra = ""
+		if ot == "FontString" then extra = " text=" .. tostring(r:GetText())
+		elseif ot == "Texture" then extra = " tex=" .. tostring(r:GetTexture()) end
+		out[#out + 1] = format("%s  region %d: %s shown=%s%s", indent, i, ot, tostring(r:IsShown()), extra)
+	end
+	for _, ch in ipairs({ f:GetChildren() }) do DumpFrame(ch, indent .. "    ", out, depth + 1) end
+end
+
+function PL.Dump()
+	local out = { "FISHPLATES structure dump  (client build " .. tostring((select(2, GetBuildInfo()))) .. ")",
+		format("tracked plates=%d  rejected plates=%d  last reason=%s", #plates, PL.badPlates or 0, tostring(PL.lastReason)), "" }
+	local target
+	for _, p in ipairs(plates) do if p.PL and p:IsShown() then target = p break end end
+	if not target then
+		for _, f in ipairs({ WorldFrame:GetChildren() }) do
+			if IsNamePlate(f) then target = f break end
+		end
+	end
+	if not target then
+		out[#out + 1] = "No nameplate frame found. Turn nameplates on (V key / /fp show), stand near enemies, and try again."
+	else
+		DumpFrame(target, "", out, 0)
+	end
+	PL.ShowText("FISHPLATES dump - copy and paste this", table.concat(out, "\n"))
+end
+
+-- ===================================================================== preview
+-- A fake plate driven by the real UpdatePlate, so the preview always matches the game.
+local PREVIEW_UNITS = {
+	{ key = "hostile",  label = "Enemy NPC",       name = "Raging Fishmonger", bar = { 1, 0, 0 } },
+	{ key = "neutral",  label = "Neutral NPC",     name = "Sleepy Carp",       bar = { 1, 1, 0 } },
+	{ key = "enemy",    label = "Enemy player",    name = "Sneakytrout",       class = "ROGUE" },
+	{ key = "friend",   label = "Friendly player", name = "Healybass",         class = "PRIEST", friendly = true },
+	{ key = "fnpc",     label = "Friendly NPC",    name = "Old Angler",        bar = { 0, 1, 0 }, friendly = true },
+}
+PL.previewUnits = PREVIEW_UNITS
+
+function PL.CreatePreview(parent)
+	local plate = CreateFrame("Frame", nil, parent)
+	plate:SetSize(1, 1)
+	local state = { unit = 1, target = true, combat = false, casting = true, low = false, other = false, started = GetTime() }
+	plate.state = state
+	local function info() return PREVIEW_UNITS[state.unit] end
+	local function barColor()
+		local u = info()
+		if u.bar then return u.bar[1], u.bar[2], u.bar[3] end
+		local r, g, b = GetClassColor(u.class)
+		return r or 1, g or 0, b or 0
+	end
+	local P = {
+		preview = true,
+		healthbar = {
+			GetStatusBarColor = barColor,
+			GetMinMaxValues = function() return 0, 500000 end,
+			GetValue = function() return state.low and 60000 or 365000 end,
+		},
+		nameText = {
+			GetText = function() return info().name end,
+			GetTextColor = function()
+				if info().class then return barColor() end
+				return 1, 1, 1
+			end,
+		},
+		castbar = {
+			IsShown = function() return state.casting end,
+			GetMinMaxValues = function() return 0, 3 end,
+			GetValue = function() return (GetTime() - state.started) % 3 end,
+		},
+		castName = { GetText = function() return "Tidal Splash" end },
+		castIcon = { GetTexture = function() return "Interface\\Icons\\Spell_Frost_FrostBolt02" end },
+		raid = {
+			IsShown = function() return true end,
+			GetTexCoord = function() return 0.25, 0.5, 0.25, 0.5 end,
+		},
+	}
+	plate.PL = P
+	BuildPlate(plate, P)
+	LayoutPlate(plate, false)
+	PL.preview = plate
+	return plate
+end
+
+local PREVIEW_AURAS = {
+	{ "d", "Corruption", "Interface\\Icons\\Spell_Shadow_AbominationExplosion", 14, 0, "Magic" },
+	{ "d", "Rend", "Interface\\Icons\\Ability_Gouge", 9, 0 },
+	{ "d", "Deadly Poison", "Interface\\Icons\\Ability_Rogue_DualWeild", 2.5, 5, "Poison" },
+	{ "b", "Power Word: Shield", "Interface\\Icons\\Spell_Holy_PowerWordShield", 12, 0, "Magic", true },
+}
+
+function PL.UpdatePreview()
+	local plate = PL.preview
+	if not plate then return end
+	local P, state = plate.PL, plate.state
+	local u = PREVIEW_UNITS[state.unit]
+	P.fakeTarget, P.fakeFriendly, P.fakeOther = state.target, u.friendly or false, state.other and not state.target
+	local now = GetTime()
+	local list = auraDB.preview or {}
+	auraDB.preview = list
+	for i, a in ipairs(PREVIEW_AURAS) do
+		if not u.friendly and (a[1] == "d" or db.buffMode ~= "off") then
+			local e = list[i] or { kind = a[1], name = a[2], icon = a[3], duration = a[4], count = a[5], dtype = a[6], stealable = a[7] }
+			if not e.expires or e.expires <= now then e.expires = now + a[4] end
+			list[i] = e
+		else
+			list[i] = nil
+		end
+	end
+	UpdatePlate(plate, now, state.combat)
+end
+
+-- ===================================================================== profiles
+local root, charKey
+
+local function DeepCopy(t)
+	if type(t) ~= "table" then return t end
+	local out = {}
+	for k, v in pairs(t) do out[k] = DeepCopy(v) end
+	return out
+end
+
+local function PrepareProfile(p)
+	if p.healthTextMode == "value" then p.healthTextMode = "remaining" end
+	CopyDefaults(defaults, p)
+	return p
+end
+
+local function UseProfile(name)
+	root.profiles[name] = PrepareProfile(root.profiles[name] or {})
+	root.chars[charKey] = name
+	db = root.profiles[name]
+	PL.db = db
+end
+
+function PL.ProfileName() return root.chars[charKey] end
+
+function PL.ProfileList()
+	local names = {}
+	for name in pairs(root.profiles) do names[#names + 1] = name end
+	table.sort(names)
+	return names
+end
+
+function PL.SetProfile(name)
+	if not root.profiles[name] then return end
+	UseProfile(name)
+	PL.ApplyAll()
+end
+
+function PL.NewProfile(name, clean)
+	name = (name or ""):match("^%s*(.-)%s*$")
+	if name == "" then return false, "type a profile name first" end
+	if root.profiles[name] then return false, "a profile with that name already exists" end
+	root.profiles[name] = clean and {} or DeepCopy(db)
+	UseProfile(name)
+	PL.ApplyAll()
+	return true
+end
+
+function PL.DeleteProfile()
+	local name = PL.ProfileName()
+	if name == "Default" then return false, "the Default profile cannot be deleted (you can reset it)" end
+	root.profiles[name] = nil
+	for char, p in pairs(root.chars) do
+		if p == name then root.chars[char] = "Default" end
+	end
+	UseProfile("Default")
+	PL.ApplyAll()
+	return true
+end
+
+function PL.ResetProfile()
+	local name = PL.ProfileName()
+	root.profiles[name] = {}
+	UseProfile(name)
+	PL.ApplyAll()
+end
+
+-- Presets only touch layout; colours, NPC colours, font and blacklist are kept.
+local PRESET_KEYS = {
+	"width", "height", "combatWidth", "combatHeight", "castHeight", "texture", "barShape", "borderSize",
+	"backgroundAlpha", "fontSize", "nameSize", "hpSize", "namePos", "healthTextMode", "healthTextPosition",
+	"healthTextDecimals", "auraSize", "auraMax", "auraShape", "targetScale", "nonTargetAlpha",
+}
+PL.presets = {
+	{ name = "Clean", values = {} },   -- the defaults
+	{ name = "Compact", values = { width = 100, height = 8, combatWidth = 100, combatHeight = 8, castHeight = 8,
+		fontSize = 9, auraSize = 18, auraShape = "wide", healthTextPosition = "right" } },
+	{ name = "Large", values = { width = 150, height = 18, combatWidth = 150, combatHeight = 18, castHeight = 14,
+		fontSize = 12, auraSize = 28, healthTextMode = "both", nonTargetAlpha = 0.8 } },
+	{ name = "Classic FISH (0.6)", values = { width = 110, height = 11, combatWidth = 110, combatHeight = 11,
+		castHeight = 9, texture = "Interface\\TargetingFrame\\UI-StatusBar", backgroundAlpha = 0.6,
+		namePos = "below", healthTextMode = "both", healthTextDecimals = 1, auraSize = 24, auraMax = 8 } },
+}
+
+function PL.ApplyPreset(presetName)
+	for _, preset in ipairs(PL.presets) do
+		if preset.name == presetName then
+			for _, key in ipairs(PRESET_KEYS) do
+				local v = preset.values[key]
+				if v == nil then v = defaults[key] end
+				db[key] = v
+			end
+			PL.ApplyAll()
+			return true
+		end
+	end
+end
+
+-- ===================================================================== import / export
+-- A flat "path=type:value" list. Imported text is parsed, never executed.
+local function Esc(s) return (s:gsub("[^%w _%.\\'%-]", function(ch) return format("%%%02X", ch:byte()) end):gsub("%.", "%%2E")) end
+local function Unesc(s) return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)) end
+local FREE_TABLES = { npcColors = "color", auraBlacklist = "string" }
+
+function PL.Export()
+	local out = {}
+	local function walk(t, prefix)
+		for k, v in pairs(t) do
+			local path = prefix .. (type(k) == "number" and "#" .. k or Esc(k))
+			if type(v) == "table" then
+				walk(v, path .. ".")
+			else
+				out[#out + 1] = path .. "=" .. type(v):sub(1, 1) .. ":" .. (type(v) == "string" and Esc(v) or tostring(v))
+			end
+		end
+	end
+	for k, v in pairs(db) do
+		if defaults[k] ~= nil then walk({ [k] = v }, "") end
+	end
+	table.sort(out)
+	return "FP1!" .. table.concat(out, ";")
+end
+
+local function IsColor(t)
+	return type(t) == "table" and type(t[1]) == "number" and type(t[2]) == "number" and type(t[3]) == "number"
+end
+
+function PL.Import(text)
+	text = (text or ""):gsub("[\r\n]", "")
+	local body = text:match("^%s*FP1!(.-)%s*$")
+	if not body then return false, "that is not a FISHPLATES profile string" end
+	local data = {}
+	for item in body:gmatch("[^;]+") do
+		local path, kind, raw = item:match("^([^=]+)=([nbs]):(.*)$")
+		if not path then return false, "the string is damaged or incomplete" end
+		local value
+		if kind == "n" then
+			value = tonumber(raw)
+		elseif kind == "b" then
+			value = raw == "true"
+		else
+			value = Unesc(raw)
+		end
+		if value == nil then return false, "the string is damaged or incomplete" end
+		local keys = {}
+		for part in path:gmatch("[^%.]+") do
+			keys[#keys + 1] = part:sub(1, 1) == "#" and tonumber(part:sub(2)) or Unesc(part)
+		end
+		local t = data
+		for i = 1, #keys - 1 do
+			if type(t[keys[i]]) ~= "table" then t[keys[i]] = {} end
+			t = t[keys[i]]
+		end
+		t[keys[#keys]] = value
+	end
+	-- keep only known settings with the expected type
+	local profile = {}
+	for key, default in pairs(defaults) do
+		local v = data[key]
+		if FREE_TABLES[key] then
+			profile[key] = {}
+			for k, item in pairs(type(v) == "table" and v or {}) do
+				if FREE_TABLES[key] == "color" and IsColor(item) then profile[key][k] = item
+				elseif FREE_TABLES[key] == "string" and type(item) == "string" then profile[key][k] = item end
+			end
+		elseif key == "colors" then
+			profile.colors = {}
+			for name in pairs(default) do
+				if type(v) == "table" and IsColor(v[name]) then profile.colors[name] = v[name] end
+			end
+		elseif type(v) == type(default) then
+			profile[key] = v
+		end
+	end
+	local name = PL.ProfileName()
+	root.profiles[name] = profile
+	UseProfile(name)
+	PL.ApplyAll()
+	return true
+end
+
+-- ===================================================================== slash commands
+PL.Print = Print
+PL.SyncFriendlyNameplates = SyncFriendlyNameplates
+
+local function SlashHandler(msg)
+	msg = msg or ""
+	local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+	cmd = cmd:lower()
+	if cmd == "" or cmd == "options" or cmd == "config" then
+		PL.ToggleOptions()
+	elseif cmd == "dump" then
+		PL.Dump()
+	elseif cmd == "show" then
+		SetCVar("nameplateShowEnemies", 1)
+		SyncFriendlyNameplates()
+		Print("enemy nameplates on; friendly nameplates " ..
+			(db.showFriendlyPlates and "on" or "off") .. " (change this in General).")
+	elseif cmd == "hidemode" then
+		if rest == "alpha" or rest == "hide" then
+			db.hideMode = rest
+			PL.ApplyAll()
+			Print("hide mode: " .. rest)
+		else
+			Print("usage: /fp hidemode hide|alpha   (current: " .. db.hideMode .. ")")
+		end
+	elseif cmd == "texture" or cmd == "font" then
+		if rest == "" then
+			Print(cmd .. " is: " .. tostring(db[cmd]))
+		else
+			db[cmd] = rest
+			PL.ApplyAll()
+		end
+	elseif cmd == "npc" then
+		local sub, arg = rest:match("^(%S*)%s*(.-)$")
+		sub = sub:lower()
+		local name = (arg ~= "" and arg) or UnitName("target")
+		if sub == "list" then
+			PL.ToggleOptions("NPC colors", true)
+		elseif sub == "add" or sub == "remove" then
+			if not name then Print("target an NPC or pass a name: /fp npc " .. sub .. " <name>") return end
+			if sub == "remove" then
+				db.npcColors[name] = nil
+				Print("removed colour for " .. name)
+			else
+				db.npcColors[name] = db.npcColors[name] or { 1, 0.4, 0.8 }
+				PL.ToggleOptions("NPC colors", true)
+			end
+		else
+			Print("usage: /fp npc add [name] | remove [name] | list   (no name = your target)")
+		end
+	elseif cmd == "reset" then
+		PL.ResetProfile()
+		if PL.RefreshOptions then PL.RefreshOptions() end
+		Print("profile '" .. PL.ProfileName() .. "' reset to the clean defaults.")
+	else
+		Print("commands: /fp (options)  dump  show  reset  hidemode hide|alpha  npc add|remove|list")
+	end
+end
+
+-- ===================================================================== events
+local function LoadSettings()
+	local saved = FISHPLATESDB or {}
+	if not saved.profiles then
+		-- 0.6 and older stored one flat table: it becomes the Default profile
+		local old = saved
+		if (old.dbVersion or 0) < DB_VERSION then old = { npcColors = old.npcColors } end
+		if old.colors then
+			old.colors.targetBackground = old.colors.targetBackground or old.colors.targetGlow
+			old.colors.targetGlow = nil
+		end
+		if old.targetBackground == nil then old.targetBackground = old.targetGlow end
+		for _, key in ipairs({ "dbVersion", "targetGlow", "targetGlowStyle", "targetBorder", "targetBorderStyle",
+			"classColorOverrides", "healthTextPositionDefaultVersion", "classColorDefaultVersion" }) do
+			old[key] = nil
+		end
+		saved = { profiles = { Default = old }, chars = {} }
+	end
+	saved.chars = saved.chars or {}
+	saved.dbVersion = 3
+	FISHPLATESDB = saved
+	root = saved
+end
+
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("ADDON_LOADED")
+ev:SetScript("OnEvent", function(self, event, ...)
+	if event == "ADDON_LOADED" then
+		if (...) ~= ADDON_NAME then return end
+		LoadSettings()
+		PL.root = root
+		self:UnregisterEvent("ADDON_LOADED")
+		self:RegisterEvent("PLAYER_LOGIN")
+	elseif event == "PLAYER_LOGIN" then
+		playerGUID = UnitGUID("player")
+		charKey = (UnitName("player") or "?") .. " - " .. (GetRealmName() or "?")
+		local name = root.chars[charKey]
+		UseProfile((name and root.profiles[name]) and name or "Default")
+		LSM = LibStub and LibStub("LibSharedMedia-3.0", true)
+		PL.LSM, PL.bundledFonts = LSM, bundledFonts
+		RegisterBundledFonts()
+		SyncFriendlyNameplates()
+		SyncFriendlyClassColor()
+		RefreshGroupClasses()
+		RefreshRole()
+		SLASH_FISHPLATES1 = "/fp"
+		SLASH_FISHPLATES2 = "/fishplates"
+		SlashCmdList["FISHPLATES"] = SlashHandler
+		if PL.RegisterBlizzardPanel then PL.RegisterBlizzardPanel() end
+		self:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+		self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
+		self:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+		self:RegisterEvent("PLAYER_ENTERING_WORLD")
+		self:RegisterEvent("GROUP_ROSTER_UPDATE")
+		self:RegisterEvent("PLAYER_REGEN_ENABLED")
+		driver:SetScript("OnUpdate", OnUpdate)
+		Print("loaded. /fp for options, /fp show to enable enemy nameplates, /fp dump if nothing changes.")
+	elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
+		OnCombatLog(self, event, ...)
+	elseif event == "GROUP_ROSTER_UPDATE" then
+		RefreshGroupClasses()
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		SyncFriendlyNameplates()
+		SyncFriendlyClassColor()
+		RefreshGroupClasses()
+		PL.ApplyAll()
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		if friendlyNameplateSyncPending then SyncFriendlyNameplates() end
+		if classColorSyncPending then SyncFriendlyClassColor() end
+		PL.ApplyAll()
+	else
+		RefreshRole()
+	end
+end)
+
+-- ===================================================================== settings window
+;(function(...)
+--[[ FISHPLATES settings window: resizable, searchable, reflowing, with a live preview. ]]
+local PL = _G.FISHPLATES
+local floor, max, min, abs, format = math.floor, math.max, math.min, math.abs, string.format
+
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local ACCENT = { 0.25, 0.75, 1.00 }
+local SIDEBAR, ROW, MINW, MINH = 140, 46, 640, 460
+
+local win, canvas, scroll, bar, preview, searchBox, popup
+local pages, order, current, query = {}, {}, nil, ""
+
+local function db() return PL.db end
+
+-- ------------------------------------------------------------------ primitives
+local function Skin(f, shade, edge)
+	f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+	f:SetBackdropColor(shade, shade, shade + 0.01, 0.97)
+	f:SetBackdropBorderColor(edge or 0.22, edge or 0.22, edge or 0.25, 1)
+end
+
+local function Text(parent, template, text)
+	local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+	fs:SetJustifyH("LEFT")
+	if text then fs:SetText(text) end
+	return fs
+end
+
+local function Button(parent, label, width, onClick)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(width or 120, 22)
+	Skin(b, 0.14)
+	b.text = Text(b)
+	b.text:SetPoint("LEFT", 6, 0)
+	b.text:SetPoint("RIGHT", -6, 0)
+	b.text:SetJustifyH("CENTER")
+	b.text:SetHeight(12)
+	b.text:SetText(label or "")
+	b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(ACCENT[1], ACCENT[2], ACCENT[3], 1) end)
+	b:SetScript("OnLeave", function(self)
+		if self.active then self:SetBackdropBorderColor(ACCENT[1], ACCENT[2], ACCENT[3], 1)
+		else self:SetBackdropBorderColor(0.22, 0.22, 0.25, 1) end
+	end)
+	b:SetScript("OnClick", onClick)
+	function b:SetActive(on)
+		self.active = on
+		if on then
+			self:SetBackdropColor(ACCENT[1] * 0.3, ACCENT[2] * 0.3, ACCENT[3] * 0.3, 1)
+			self:SetBackdropBorderColor(ACCENT[1], ACCENT[2], ACCENT[3], 1)
+		else
+			self:SetBackdropColor(0.14, 0.14, 0.15, 0.97)
+			self:SetBackdropBorderColor(0.22, 0.22, 0.25, 1)
+		end
+	end
+	return b
+end
+
+local function Input(parent, width, onEnter)
+	local e = CreateFrame("EditBox", nil, parent)
+	e:SetSize(width, 20)
+	Skin(e, 0.05)
+	e:SetFontObject(GameFontHighlightSmall)
+	e:SetTextInsets(6, 6, 0, 0)
+	e:SetAutoFocus(false)
+	e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	e:SetScript("OnEnterPressed", function(self)
+		if onEnter then onEnter(self:GetText()) end
+		self:ClearFocus()
+	end)
+	return e
+end
+
+local function Changed(key)
+	if key == "showFriendlyPlates" then PL.SyncFriendlyNameplates() end
+	PL.ApplyAll()
+end
+
+-- ------------------------------------------------------------------ dropdown popup
+local POPUP_ROWS = 12
+
+local function FillPopup()
+	local items = popup.items
+	popup.offset = max(0, min(popup.offset, #items - POPUP_ROWS))
+	for i = 1, POPUP_ROWS do
+		local row, item = popup.rows[i], items[i + popup.offset]
+		if item then
+			row.item = item
+			if not (item.font and row.text:SetFont(item.font, 12, "")) then row.text:SetFont("Fonts\\FRIZQT__.TTF", 11, "") end
+			row.text:SetText(item.text)
+			if item.value == popup.selected then row.text:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
+			else row.text:SetTextColor(1, 1, 1) end
+			row:Show()
+		else
+			row:Hide()
+		end
+	end
+	popup:SetHeight(min(#items, POPUP_ROWS) * 20 + 8)
+	popup.more:SetText(#items > POPUP_ROWS and "mouse wheel to scroll" or "")
+end
+
+local function CreatePopup()
+	popup = CreateFrame("Frame", nil, UIParent)
+	popup:SetFrameStrata("FULLSCREEN_DIALOG")
+	popup:SetClampedToScreen(true)
+	popup:EnableMouse(true)
+	popup:EnableMouseWheel(true)
+	Skin(popup, 0.08, 0.4)
+	popup.rows = {}
+	for i = 1, POPUP_ROWS do
+		local row = CreateFrame("Button", nil, popup)
+		row:SetPoint("TOPLEFT", 4, -4 - (i - 1) * 20)
+		row:SetPoint("RIGHT", -4, 0)
+		row:SetHeight(20)
+		row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+		row.text = row:CreateFontString(nil, "OVERLAY")
+		row.text:SetFont("Fonts\\FRIZQT__.TTF", 11, "")
+		row.text:SetPoint("LEFT", 4, 0)
+		row:SetScript("OnClick", function(self)
+			popup:Hide()
+			popup.pick(self.item.value)
+		end)
+		popup.rows[i] = row
+	end
+	popup.more = Text(popup, "GameFontDisableSmall")
+	popup.more:SetPoint("TOPRIGHT", popup, "BOTTOMRIGHT", -2, -2)
+	popup:SetScript("OnMouseWheel", function(self, delta)
+		self.offset = self.offset - delta * 3
+		FillPopup()
+	end)
+	popup:Hide()
+end
+
+local function OpenPopup(anchor, items, selected, pick)
+	if popup:IsShown() and popup.anchor == anchor then popup:Hide() return end
+	popup.anchor, popup.items, popup.selected, popup.pick, popup.offset = anchor, items, selected, pick, 0
+	popup:SetScale(win:GetScale())
+	popup:SetWidth(max(anchor:GetWidth(), 180))
+	popup:ClearAllPoints()
+	popup:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+	FillPopup()
+	popup:Show()
+end
+
+-- ------------------------------------------------------------------ widgets
+-- Every widget: .height, .full, :Refresh(), :Resize(width), .search
+local function NewWidget(page, label, height, full)
+	local w = CreateFrame("Frame", nil, canvas)
+	w.height, w.full, w.search = height, full, (label or ""):lower()
+	w.Refresh = function() end
+	w.Resize = function() end
+	w:Hide()
+	pages[page].widgets[#pages[page].widgets + 1] = w
+	return w
+end
+
+local function Page(name)
+	pages[name] = { widgets = {} }
+	order[#order + 1] = name
+	return name
+end
+
+local function Header(page, label)
+	local w = NewWidget(page, nil, 28, true)
+	w.header = true
+	local t = Text(w, "GameFontNormal", label)
+	t:SetPoint("BOTTOMLEFT", 0, 7)
+	local line = w:CreateTexture(nil, "ARTWORK")
+	line:SetTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.35)
+	line:SetPoint("BOTTOMLEFT", 0, 2)
+	line:SetPoint("BOTTOMRIGHT", 0, 2)
+	line:SetHeight(1)
+end
+
+local function Note(page, label)
+	local w = NewWidget(page, nil, 34, true)
+	w.header = true
+	local t = Text(w, "GameFontDisableSmall", label)
+	t:SetPoint("TOPLEFT", 0, -4)
+	t:SetHeight(28)
+	t:SetJustifyV("TOP")
+	w.Resize = function(_, width) t:SetWidth(width) end
+end
+
+local function Toggle(page, key, label)
+	local w = NewWidget(page, label, 26)
+	local box = CreateFrame("Button", nil, w)
+	box:SetSize(16, 16)
+	box:SetPoint("LEFT", 0, 0)
+	Skin(box, 0.05, 0.4)
+	local mark = box:CreateTexture(nil, "OVERLAY")
+	mark:SetTexture(ACCENT[1], ACCENT[2], ACCENT[3], 1)
+	mark:SetPoint("TOPLEFT", 4, -4)
+	mark:SetPoint("BOTTOMRIGHT", -4, 4)
+	local t = Text(w, nil, label)
+	t:SetPoint("LEFT", box, "RIGHT", 7, 0)
+	t:SetHeight(12)
+	w.Resize = function(_, width) t:SetWidth(width - 26) end
+	local function click()
+		db()[key] = not db()[key]
+		w:Refresh()
+		Changed(key)
+	end
+	box:SetScript("OnClick", click)
+	w:EnableMouse(true)
+	w:SetScript("OnMouseUp", click)
+	w.Refresh = function() if db()[key] then mark:Show() else mark:Hide() end end
+end
+
+local function Slider(page, key, label, lo, hi, step)
+	local w = NewWidget(page, label, ROW)
+	local t = Text(w, nil, label)
+	t:SetPoint("TOPLEFT", 0, -3)
+	local s = CreateFrame("Slider", nil, w)
+	s:SetOrientation("HORIZONTAL")
+	s:SetPoint("TOPLEFT", 0, -20)
+	s:SetHeight(14)
+	s:SetMinMaxValues(lo, hi)
+	s:SetValueStep(step)
+	local track = s:CreateTexture(nil, "BACKGROUND")
+	track:SetTexture(0.3, 0.3, 0.33, 1)
+	track:SetPoint("LEFT")
+	track:SetPoint("RIGHT")
+	track:SetHeight(4)
+	s:SetThumbTexture(WHITE)
+	s:GetThumbTexture():SetSize(8, 14)
+	s:GetThumbTexture():SetVertexColor(ACCENT[1], ACCENT[2], ACCENT[3])
+	local syncing = false
+	local function snap(v)
+		v = lo + floor((v - lo) / step + 0.5) * step
+		return tonumber(format("%.2f", max(lo, min(hi, v))))
+	end
+	local input
+	local function show()
+		syncing = true
+		s:SetValue(db()[key])
+		syncing = false
+		input:SetText(tostring(db()[key]))
+	end
+	local function set(v)
+		v = snap(v)
+		if v ~= db()[key] then
+			db()[key] = v
+			Changed(key)
+		end
+		show()
+	end
+	input = Input(w, 46, function(text) if tonumber(text) then set(tonumber(text)) else show() end end)
+	input:SetPoint("LEFT", s, "RIGHT", 8, 0)
+	input:SetScript("OnEditFocusLost", show)
+	s:SetScript("OnValueChanged", function(_, v) if not syncing then set(v) end end)
+	s:EnableMouseWheel(false)
+	w.Resize = function(_, width) s:SetWidth(width - 54) end
+	w.Refresh = show
+end
+
+-- choices: list of { value, text, font } or a function returning one
+local function Select(page, label, choices, get, set)
+	local w = NewWidget(page, label, ROW)
+	local t = Text(w, nil, label)
+	t:SetPoint("TOPLEFT", 0, -3)
+	local b
+	local function list() if type(choices) == "function" then return choices() end return choices end
+	b = Button(w, "", 160, function()
+		OpenPopup(b, list(), get(), function(value) set(value) w:Refresh() end)
+	end)
+	b:SetPoint("TOPLEFT", 0, -18)
+	w.Resize = function(_, width) b:SetWidth(width) end
+	w.Refresh = function()
+		local value = get()
+		for _, item in ipairs(list()) do
+			if item.value == value then b.text:SetText(item.text .. "  |cff888888v|r") return end
+		end
+		b.text:SetText(tostring(value) .. "  |cff888888v|r")
+	end
+end
+
+local function Option(page, key, label, choices)
+	Select(page, label, choices, function() return db()[key] end, function(v) db()[key] = v Changed(key) end)
+end
+
+local function PickColor(c, done)
+	local old = { c[1], c[2], c[3] }
+	ColorPickerFrame.func, ColorPickerFrame.opacityFunc, ColorPickerFrame.cancelFunc = nil, nil, nil
+	ColorPickerFrame.hasOpacity = false
+	ColorPickerFrame:SetColorRGB(c[1], c[2], c[3])
+	ColorPickerFrame.previousValues = old
+	ColorPickerFrame.func = function()
+		c[1], c[2], c[3] = ColorPickerFrame:GetColorRGB()
+		done()
+	end
+	ColorPickerFrame.cancelFunc = function()
+		c[1], c[2], c[3] = old[1], old[2], old[3]
+		done()
+	end
+	ColorPickerFrame:Hide()
+	ColorPickerFrame:Show()
+end
+
+local function Swatch(parent)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(20, 20)
+	Skin(b, 0, 0.5)
+	b.tex = b:CreateTexture(nil, "OVERLAY")
+	b.tex:SetPoint("TOPLEFT", 2, -2)
+	b.tex:SetPoint("BOTTOMRIGHT", -2, 2)
+	return b
+end
+
+local function Color(page, key, label)
+	local w = NewWidget(page, label .. " color colour", 26)
+	local b = Swatch(w)
+	b:SetPoint("LEFT")
+	local t = Text(w, nil, label)
+	t:SetPoint("LEFT", b, "RIGHT", 7, 0)
+	t:SetHeight(12)
+	w.Resize = function(_, width) t:SetWidth(width - 30) end
+	w.Refresh = function()
+		local c = db().colors[key]
+		b.tex:SetTexture(c[1], c[2], c[3], 1)
+	end
+	b:SetScript("OnClick", function()
+		PickColor(db().colors[key], function() w:Refresh() PL.ApplyAll() end)
+	end)
+end
+
+local function Action(page, label, onClick)
+	local w = NewWidget(page, label, 30)
+	local b = Button(w, label, 160, onClick)
+	b:SetPoint("LEFT")
+	w.Resize = function(_, width) b:SetWidth(width) end
+end
+
+local function TextEntry(page, label, buttonLabel, onSubmit)
+	local w = NewWidget(page, label, ROW, true)
+	local t = Text(w, nil, label)
+	t:SetPoint("TOPLEFT", 0, -3)
+	local e
+	local function submit()
+		if onSubmit(e:GetText()) then e:SetText("") end
+		e:ClearFocus()
+	end
+	e = Input(w, 240, submit)
+	e:SetScript("OnEnterPressed", submit)
+	e:SetMaxLetters(0)
+	e:SetPoint("TOPLEFT", 0, -20)
+	local b = Button(w, buttonLabel, 130, submit)
+	b:SetPoint("LEFT", e, "RIGHT", 6, 0)
+	w.Resize = function(_, width) e:SetWidth(min(420, width - 136)) end
+end
+
+local Layout
+
+-- editable list: entries() -> sorted keys; color(key) optional
+local function List(page, emptyText, entries, color, remove)
+	local w = NewWidget(page, nil, 30, true)
+	w.header = true
+	local rows = {}
+	local empty = Text(w, "GameFontDisableSmall", emptyText)
+	empty:SetPoint("TOPLEFT", 0, -6)
+	w.Refresh = function()
+		local keys = entries()
+		for i, key in ipairs(keys) do
+			local row = rows[i]
+			if not row then
+				row = CreateFrame("Frame", nil, w)
+				row:SetHeight(24)
+				row:SetPoint("TOPLEFT", 0, -(i - 1) * 26)
+				row:SetPoint("RIGHT")
+				row.swatch = Swatch(row)
+				row.swatch:SetPoint("LEFT")
+				row.label = Text(row)
+				row.remove = Button(row, "Remove", 70)
+				row.remove:SetPoint("LEFT", 270, 0)
+				rows[i] = row
+			end
+			row.label:ClearAllPoints()
+			local c = color and color(key)
+			if c then
+				row.swatch:Show()
+				row.swatch.tex:SetTexture(c[1], c[2], c[3], 1)
+				row.swatch:SetScript("OnClick", function() PickColor(c, function() w:Refresh() PL.ApplyAll() end) end)
+				row.label:SetPoint("LEFT", row.swatch, "RIGHT", 7, 0)
+			else
+				row.swatch:Hide()
+				row.label:SetPoint("LEFT", 0, 0)
+			end
+			row.label:SetText(key)
+			row.remove:SetScript("OnClick", function() remove(key) PL.ApplyAll() Layout() end)
+			row:Show()
+		end
+		for i = #keys + 1, #rows do rows[i]:Hide() end
+		if #keys == 0 then empty:Show() else empty:Hide() end
+		w.height = max(1, #keys) * 26 + 4
+	end
+end
+
+local function SortedKeys(t)
+	local out = {}
+	for k in pairs(t) do out[#out + 1] = k end
+	table.sort(out)
+	return out
+end
+
+local function ArrowGrid(page)
+	local w = NewWidget(page, "target arrow style texture", 100, true)
+	local names = {}
+	for i = 0, 72 do names[#names + 1] = "Arrow" .. i end
+	names[#names + 1] = "ArrowRed"
+	local cells = {}
+	for i, name in ipairs(names) do
+		local b = CreateFrame("Button", nil, w)
+		b:SetSize(28, 28)
+		Skin(b, 0.08)
+		local icon = b:CreateTexture(nil, "ARTWORK")
+		icon:SetPoint("TOPLEFT", 3, -3)
+		icon:SetPoint("BOTTOMRIGHT", -3, 3)
+		icon:SetTexture("Interface\\AddOns\\FISHPLATES\\Arrows\\" .. name .. ".tga")
+		b:SetScript("OnClick", function() db().arrow = name PL.ApplyAll() w:Refresh() end)
+		cells[i] = b
+	end
+	w.Resize = function(_, width)
+		local columns = max(1, floor(width / 30))
+		for i, b in ipairs(cells) do
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", ((i - 1) % columns) * 30, -floor((i - 1) / columns) * 30)
+		end
+		w.height = math.ceil(#cells / columns) * 30 + 4
+	end
+	w.Refresh = function()
+		for i, b in ipairs(cells) do
+			if names[i] == db().arrow then b:SetBackdropBorderColor(1, 0.82, 0, 1)
+			else b:SetBackdropBorderColor(0.22, 0.22, 0.25, 1) end
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ media lists
+local function FontChoices()
+	local out, seen = {}, {}
+	local function add(value, text, path)
+		if path and not seen[path] then
+			seen[path] = true
+			out[#out + 1] = { value = value, text = (text:gsub("^FISHPLATES%s*%-%s*", "")), font = path }
+		end
+	end
+	local LSM = PL.LSM
+	add("Fonts\\FRIZQT__.TTF", "Friz Quadrata (game)", "Fonts\\FRIZQT__.TTF")
+	add("Fonts\\ARIALN.TTF", "Arial Narrow (game)", "Fonts\\ARIALN.TTF")
+	for _, font in ipairs(PL.bundledFonts) do add(font.path, font.name, font.path) end
+	if LSM then
+		for _, name in ipairs(LSM:List("font") or {}) do add(name, name, LSM:Fetch("font", name, true)) end
+	end
+	table.sort(out, function(a, b) return a.text:lower() < b.text:lower() end)
+	return out
+end
+
+local function TextureChoices()
+	local out = {
+		{ value = WHITE, text = "Flat" },
+		{ value = "Interface\\TargetingFrame\\UI-StatusBar", text = "Blizzard" },
+		{ value = "Interface\\RaidFrame\\Raid-Bar-Hp-Fill", text = "Blizzard raid" },
+	}
+	if PL.LSM then
+		for _, name in ipairs(PL.LSM:List("statusbar") or {}) do out[#out + 1] = { value = name, text = name } end
+	end
+	return out
+end
+
+local function C(...)
+	local out = {}
+	for i = 1, select("#", ...), 2 do
+		local value, text = select(i, ...)
+		out[#out + 1] = { value = value, text = text }
+	end
+	return out
+end
+
+-- ------------------------------------------------------------------ pages
+local function BuildPages()
+	local p = Page("General")
+	Header(p, "Plates")
+	Toggle(p, "showFriendlyPlates", "Show friendly nameplates")
+	Toggle(p, "friendlyNameOnly", "Friendly units: name only")
+	Toggle(p, "classColors", "Class-coloured player names")
+	Slider(p, "yOffset", "Vertical offset", -100, 100, 1)
+	Option(p, "hideMode", "Hide Blizzard plate by", C("hide", "Hiding (recommended)", "alpha", "Transparency"))
+	Header(p, "Font")
+	Option(p, "font", "Font", FontChoices)
+	Slider(p, "fontSize", "Global font size", 6, 24, 1)
+	Option(p, "fontOutline", "Outline", C("NONE", "None", "OUTLINE", "Outline", "THICKOUTLINE", "Thick"))
+	Toggle(p, "fontShadow", "Text shadow")
+
+	p = Page("Health bar")
+	Header(p, "Size")
+	Slider(p, "width", "Width (out of combat)", 60, 260, 2)
+	Slider(p, "height", "Height (out of combat)", 4, 40, 1)
+	Slider(p, "combatWidth", "Width (in combat)", 60, 260, 2)
+	Slider(p, "combatHeight", "Height (in combat)", 4, 40, 1)
+	Header(p, "Style")
+	Option(p, "texture", "Bar texture (square)", TextureChoices)
+	Option(p, "barShape", "Shape", C("square", "Square", "rounded", "Rounded"))
+	Slider(p, "borderSize", "Border thickness", 0, 4, 1)
+	Slider(p, "backgroundAlpha", "Background opacity", 0, 1, 0.05)
+	Color(p, "barBackground", "Background")
+	Color(p, "border", "Border")
+	Color(p, "hoverBorder", "Mouseover border")
+	Header(p, "Execute range")
+	Toggle(p, "execute", "Recolour low-health enemies")
+	Slider(p, "executeAt", "At or below health %", 5, 50, 1)
+	Color(p, "execute", "Execute colour")
+
+	p = Page("Text")
+	Header(p, "Name")
+	Toggle(p, "showName", "Show enemy names")
+	Option(p, "namePos", "Position", C("above", "Above bar", "below", "Below bar"))
+	Slider(p, "nameSize", "Size (0 = global)", 0, 28, 1)
+	Slider(p, "nameWidth", "Maximum width", 60, 320, 4)
+	Slider(p, "nameOffsetX", "Horizontal offset", -80, 80, 1)
+	Slider(p, "nameOffsetY", "Vertical offset", -80, 80, 1)
+	Header(p, "Health text")
+	Toggle(p, "showHealthText", "Show health text")
+	Toggle(p, "healthTextInCombat", "Show in combat")
+	Toggle(p, "healthTextOutOfCombat", "Show out of combat")
+	Toggle(p, "showLevel", "Show level")
+	Option(p, "healthTextMode", "Format", C("percent", "Percentage", "precise", "Precise percentage",
+		"remaining", "Remaining HP", "currentmax", "Current / max", "both", "HP + percentage"))
+	Option(p, "healthTextPosition", "Health position", C("center", "On bar, centre", "left", "On bar, left",
+		"right", "On bar, right", "above", "Above bar", "below", "Below bar"))
+	Slider(p, "healthTextDecimals", "Percentage decimals", 0, 2, 1)
+	Slider(p, "hpSize", "Health size (0 = global)", 0, 28, 1)
+	Slider(p, "healthTextOffsetX", "Health horizontal offset", -80, 80, 1)
+	Slider(p, "healthTextOffsetY", "Health vertical offset", -80, 80, 1)
+	Color(p, "healthText", "Health text")
+
+	p = Page("Auras")
+	Header(p, "Which auras")
+	Toggle(p, "showAuras", "Show auras")
+	Toggle(p, "auraTimers", "Show timers")
+	Option(p, "debuffMode", "Debuffs", C("mine", "Only mine", "all", "Everyone's"))
+	Option(p, "buffMode", "Enemy buffs", C("off", "Off", "stealable", "Stealable only", "all", "All"))
+	Header(p, "Layout")
+	Option(p, "auraShape", "Icon shape", C("square", "Square", "wide", "Wide"))
+	Slider(p, "auraSize", "Icon size", 12, 40, 1)
+	Slider(p, "auraMax", "Maximum icons", 1, 14, 1)
+	Slider(p, "auraGap", "Spacing", 0, 16, 1)
+	Slider(p, "auraYOffset", "Vertical offset", -60, 80, 1)
+	Slider(p, "auraTextSize", "Timer size (0 = global)", 0, 24, 1)
+	Header(p, "Hidden auras")
+	TextEntry(p, "Hide an aura by its exact spell name", "Hide aura", function(text)
+		text = text:match("^%s*(.-)%s*$")
+		if text == "" then return false end
+		db().auraBlacklist[text:lower()] = text
+		PL.ApplyAll()
+		Layout()
+		return true
+	end)
+	List(p, "Nothing hidden yet.", function() return SortedKeys(db().auraBlacklist) end, nil,
+		function(key) db().auraBlacklist[key] = nil end)
+
+	p = Page("Cast bar")
+	Header(p, "Cast bar")
+	Toggle(p, "showCast", "Show cast bars")
+	Toggle(p, "castTimer", "Show cast time")
+	Toggle(p, "castIcon", "Show spell icon")
+	Option(p, "castIconSide", "Icon side", C("left", "Left", "right", "Right"))
+	Slider(p, "castHeight", "Height", 4, 30, 1)
+	Slider(p, "castExtraWidth", "Width compared to health bar", -60, 80, 2)
+	Slider(p, "castOffsetX", "Horizontal offset", -80, 80, 1)
+	Slider(p, "castOffsetY", "Vertical offset", -80, 80, 1)
+	Slider(p, "castTextSize", "Text size (0 = global)", 0, 24, 1)
+	Color(p, "cast", "Interruptible")
+	Color(p, "castNoInterrupt", "Uninterruptible")
+
+	p = Page("Target")
+	Header(p, "Current target")
+	Slider(p, "targetScale", "Target scale", 1, 1.6, 0.05)
+	Slider(p, "nonTargetAlpha", "Other plates' opacity", 0.2, 1, 0.05)
+	Toggle(p, "targetBackground", "Tint target background")
+	Color(p, "targetBackground", "Target background")
+	Color(p, "targetBorder", "Target border")
+	Header(p, "Arrows")
+	Toggle(p, "targetArrows", "Show target arrows")
+	ArrowGrid(p)
+	Header(p, "Raid marker")
+	Slider(p, "raidSize", "Marker size", 10, 48, 1)
+	Option(p, "raidPos", "Marker position", C("left", "Left", "right", "Right", "top", "Top"))
+
+	p = Page("Colors")
+	Header(p, "Health bars")
+	Color(p, "hostile", "Hostile NPC")
+	Color(p, "neutral", "Neutral")
+	Color(p, "friendlyBar", "Friendly NPC")
+	Color(p, "enemyPlayer", "Enemy player")
+	Color(p, "playerBar", "Friendly player")
+	Color(p, "tapped", "Tapped by others")
+	Header(p, "Names")
+	Color(p, "enemyName", "Enemy name")
+	Color(p, "friendly", "Friendly NPC name")
+	Color(p, "player", "Friendly player (no class colour)")
+	Header(p, "Threat")
+	Toggle(p, "threat", "Threat colouring")
+	Option(p, "threatMode", "Role", C("auto", "Automatic", "tank", "Tank", "dps", "DPS / healer"))
+	Color(p, "threatGood", "Tank: you have aggro")
+	Color(p, "threatBad", "Lost (tank) / pulled (DPS)")
+	Color(p, "threatMid", "Orange warning")
+	Color(p, "threatYellow", "Yellow warning")
+
+	p = Page("NPC colors")
+	Header(p, "Custom colour per NPC")
+	local function addNPC(name)
+		name = (name or ""):match("^%s*(.-)%s*$")
+		if name == "" then return false end
+		db().npcColors[name] = db().npcColors[name] or { 1, 0.4, 0.8 }
+		PL.ApplyAll()
+		Layout()
+		return true
+	end
+	TextEntry(p, "NPC name (exact)", "Add", addNPC)
+	Action(p, "Add current target", function()
+		if not addNPC(UnitName("target")) then PL.Print("target an NPC first.") end
+	end)
+	List(p, "No NPC colours yet. Click a swatch to change a colour once added.",
+		function() return SortedKeys(db().npcColors) end,
+		function(key) return db().npcColors[key] end,
+		function(key) db().npcColors[key] = nil end)
+
+	p = Page("Profiles")
+	local function report(ok, why)
+		if not ok and why then PL.Print(why) end
+		PL.RefreshOptions()
+		return ok
+	end
+	Header(p, "Starter layouts")
+	Note(p, "Changes size, text and aura layout in this profile. Colours, font and NPC colours are kept.")
+	for _, preset in ipairs(PL.presets) do
+		Action(p, preset.name, function() PL.ApplyPreset(preset.name) PL.RefreshOptions() end)
+	end
+	Header(p, "Profile (saved per character)")
+	Select(p, "Active profile", function()
+		local out = {}
+		for _, name in ipairs(PL.ProfileList()) do out[#out + 1] = { value = name, text = name } end
+		return out
+	end, PL.ProfileName, function(name) PL.SetProfile(name) PL.RefreshOptions() end)
+	TextEntry(p, "Copy the current settings into a new profile", "Create", function(name) return report(PL.NewProfile(name)) end)
+	Action(p, "Reset this profile", function() StaticPopup_Show("FISHPLATES_RESET") end)
+	Action(p, "Delete this profile", function() StaticPopup_Show("FISHPLATES_DELETE") end)
+	Header(p, "Share")
+	Action(p, "Export this profile", function()
+		PL.ShowText("FISHPLATES profile - press Ctrl+C to copy", PL.Export())
+	end)
+	TextEntry(p, "Paste a profile string (replaces the active profile)", "Import", function(text)
+		local ok = report(PL.Import(text))
+		if ok then PL.Print("profile imported.") end
+		return ok
+	end)
+
+	StaticPopupDialogs["FISHPLATES_RESET"] = {
+		text = "Reset the active FISHPLATES profile to the clean defaults?", button1 = YES, button2 = NO,
+		OnAccept = function() PL.ResetProfile() PL.RefreshOptions() end,
+		timeout = 0, whileDead = 1, hideOnEscape = 1,
+	}
+	StaticPopupDialogs["FISHPLATES_DELETE"] = {
+		text = "Delete the active FISHPLATES profile?", button1 = YES, button2 = NO,
+		OnAccept = function() report(PL.DeleteProfile()) end,
+		timeout = 0, whileDead = 1, hideOnEscape = 1,
+	}
+end
+
+-- ------------------------------------------------------------------ layout (reflow)
+Layout = function()
+	if not win then return end
+	if popup then popup:Hide() end
+	local width = win:GetWidth() - SIDEBAR - 48
+	local previewHeight = win:GetHeight() < 560 and 120 or 170
+	preview:SetHeight(previewHeight)
+	canvas:SetWidth(width)
+	local columns = max(1, min(3, floor(width / 240)))
+	local gap = 18
+	local cell = (width - gap * (columns - 1)) / columns
+	local x, y, rowHeight = 0, 4, 0
+	local function newRow()
+		if x > 0 then y, x, rowHeight = y + rowHeight, 0, 0 end
+	end
+	local function place(w)
+		if w.full then newRow() end
+		local itemWidth = w.full and width or cell
+		w:SetWidth(itemWidth)
+		w:Resize(itemWidth)
+		w:Refresh()
+		w:SetHeight(w.height)
+		w:ClearAllPoints()
+		w:SetPoint("TOPLEFT", canvas, "TOPLEFT", x * (cell + gap), -y)
+		w:Show()
+		if w.full then
+			y = y + w.height
+		else
+			rowHeight = max(rowHeight, w.height)
+			x = x + 1
+			if x >= columns then newRow() end
+		end
+	end
+	for _, name in ipairs(order) do
+		for _, w in ipairs(pages[name].widgets) do w:Hide() end
+	end
+	if query == "" then
+		for _, w in ipairs(pages[current].widgets) do place(w) end
+	else
+		local found = 0
+		for _, name in ipairs(order) do
+			for _, w in ipairs(pages[name].widgets) do
+				if not w.header and w.search ~= "" and (w.search .. " " .. name:lower()):find(query, 1, true) then
+					place(w)
+					found = found + 1
+				end
+			end
+		end
+		newRow()
+		win.noResult:SetText(found == 0 and "No setting matches your search." or "")
+	end
+	if query == "" then win.noResult:SetText("") end
+	newRow()
+	canvas:SetHeight(y + 8)
+	local range = max(0, y + 8 - (win:GetHeight() - previewHeight - 62))
+	bar:SetMinMaxValues(0, range)
+	if bar:GetValue() > range then bar:SetValue(range) end
+	scroll:SetVerticalScroll(bar:GetValue())
+	if range > 0 then bar:Show() else bar:Hide() end
+	for name, button in pairs(win.tabs) do button:SetActive(query == "" and name == current) end
+end
+
+local function ShowPage(name)
+	current, query = name, ""
+	searchBox:SetText("")
+	searchBox:ClearFocus()
+	bar:SetValue(0)
+	Layout()
+end
+
+-- ------------------------------------------------------------------ preview panel
+local function BuildPreview()
+	preview = CreateFrame("Frame", nil, win)
+	preview:SetPoint("TOPLEFT", SIDEBAR + 16, -40)
+	preview:SetPoint("TOPRIGHT", -12, -40)
+	preview:SetHeight(170)
+	Skin(preview, 0.16)
+	local plate = PL.CreatePreview(preview)
+	plate:SetPoint("CENTER", preview, "CENTER", 0, -6)
+	local state = plate.state
+	local x = 6
+	local unit
+	unit = Button(preview, PL.previewUnits[1].label, 110, function()
+		state.unit = state.unit % #PL.previewUnits + 1
+		unit.text:SetText(PL.previewUnits[state.unit].label)
+	end)
+	unit:SetPoint("BOTTOMLEFT", x, 5)
+	x = x + 114
+	local function flag(label, key, width)
+		local b
+		b = Button(preview, label, width, function()
+			state[key] = not state[key]
+			b:SetActive(state[key])
+		end)
+		b:SetPoint("BOTTOMLEFT", x, 5)
+		b:SetActive(state[key])
+		x = x + width + 4
+	end
+	flag("Target", "target", 58)
+	flag("Other", "other", 54)
+	flag("Combat", "combat", 62)
+	flag("Cast", "casting", 46)
+	flag("Low HP", "low", 62)
+	local title = Text(preview, "GameFontDisableSmall", "Live preview")
+	title:SetPoint("TOPLEFT", 8, -6)
+	local elapsed = 0
+	preview:SetScript("OnUpdate", function(_, e)
+		elapsed = elapsed + e
+		if elapsed < 0.05 then return end
+		elapsed = 0
+		PL.UpdatePreview()
+	end)
+end
+
+-- ------------------------------------------------------------------ window
+local function SavePlacement()
+	local w = PL.root.window
+	w.width, w.height = win:GetWidth(), win:GetHeight()
+	local point, _, relPoint, x, y = win:GetPoint()
+	w.point, w.relPoint, w.x, w.y = point, relPoint, x, y
+end
+
+local function CreateOptions()
+	PL.root.window = PL.root.window or { width = 780, height = 620, scale = 1 }
+	local saved = PL.root.window
+	win = CreateFrame("Frame", "FISHPLATESOptionsFrame", UIParent)
+	win:SetSize(saved.width, saved.height)
+	win:SetScale(saved.scale or 1)
+	win:SetPoint(saved.point or "CENTER", UIParent, saved.relPoint or "CENTER", saved.x or 0, saved.y or 0)
+	win:SetFrameStrata("HIGH")   -- below the colour picker and popups
+	win:SetToplevel(true)
+	win:SetClampedToScreen(true)
+	win:SetMovable(true)
+	win:SetResizable(true)
+	win:SetMinResize(MINW, MINH)
+	win:SetMaxResize(1200, 900)
+	win:EnableMouse(true)
+	win:RegisterForDrag("LeftButton")
+	win:SetScript("OnDragStart", win.StartMoving)
+	win:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() SavePlacement() end)
+	Skin(win, 0.07, 0.3)
+	win:Hide()
+	tinsert(UISpecialFrames, "FISHPLATESOptionsFrame")   -- Escape closes it
+
+	local title = Text(win, "GameFontNormalLarge", "|cff40c0ffFISH|rPLATES")
+	title:SetPoint("TOPLEFT", 12, -12)
+	local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", -2, -2)
+
+	local scales = { 0.8, 0.9, 1, 1.1, 1.2 }
+	local scaleButton
+	scaleButton = Button(win, "", 80, function()
+		local idx = 3
+		for i, v in ipairs(scales) do if abs(v - (saved.scale or 1)) < 0.01 then idx = i end end
+		saved.scale = scales[idx % #scales + 1]
+		win:SetScale(saved.scale)
+		scaleButton.text:SetText("UI " .. floor(saved.scale * 100 + 0.5) .. "%")
+	end)
+	scaleButton.text:SetText("UI " .. floor((saved.scale or 1) * 100 + 0.5) .. "%")
+	scaleButton:SetPoint("TOPRIGHT", -36, -8)
+
+	searchBox = Input(win, SIDEBAR - 12)
+	searchBox:SetPoint("TOPLEFT", 10, -40)
+	local hint = Text(searchBox, "GameFontDisableSmall", "Search settings...")
+	hint:SetPoint("LEFT", 6, 0)
+	searchBox:SetScript("OnTextChanged", function(self)
+		local text = self:GetText():lower()
+		if text == "" then hint:Show() else hint:Hide() end
+		if text ~= query and current then
+			query = text
+			bar:SetValue(0)
+			Layout()
+		end
+	end)
+	searchBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+
+	BuildPreview()
+	scroll = CreateFrame("ScrollFrame", nil, win)
+	scroll:SetPoint("TOPLEFT", preview, "BOTTOMLEFT", 2, -8)
+	scroll:SetPoint("BOTTOMRIGHT", -30, 14)
+	canvas = CreateFrame("Frame", nil, scroll)
+	canvas:SetSize(500, 400)
+	scroll:SetScrollChild(canvas)
+	win.noResult = Text(scroll, "GameFontDisable")
+	win.noResult:SetPoint("TOPLEFT", 0, -8)
+
+	bar = CreateFrame("Slider", nil, win)
+	bar:SetOrientation("VERTICAL")
+	bar:SetPoint("TOPRIGHT", preview, "BOTTOMRIGHT", -2, -8)
+	bar:SetPoint("BOTTOMRIGHT", -14, 18)
+	bar:SetWidth(8)
+	bar:SetThumbTexture(WHITE)
+	bar:GetThumbTexture():SetSize(8, 40)
+	bar:GetThumbTexture():SetVertexColor(0.4, 0.4, 0.45)
+	bar:SetMinMaxValues(0, 0)
+	bar:SetValueStep(1)
+	bar:SetValue(0)
+	bar:SetScript("OnValueChanged", function(_, v)
+		if popup then popup:Hide() end
+		scroll:SetVerticalScroll(v)
+	end)
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta)
+		local lo, hi = bar:GetMinMaxValues()
+		bar:SetValue(max(lo, min(hi, bar:GetValue() - delta * 40)))
+	end)
+
+	CreatePopup()
+	BuildPages()
+	win.tabs = {}
+	for i, name in ipairs(order) do
+		local b = Button(win, name, SIDEBAR - 12, function() ShowPage(name) end)
+		b:SetPoint("TOPLEFT", 10, -68 - (i - 1) * 26)
+		win.tabs[name] = b
+	end
+
+	local grip = CreateFrame("Button", nil, win)
+	grip:SetSize(16, 16)
+	grip:SetPoint("BOTTOMRIGHT", -2, 2)
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+	grip:SetScript("OnMouseDown", function() win:StartSizing("BOTTOMRIGHT") end)
+	grip:SetScript("OnMouseUp", function() win:StopMovingOrSizing() SavePlacement() Layout() end)
+	win:SetScript("OnSizeChanged", function() Layout() end)
+	win:SetScript("OnShow", function() Layout() end)
+	win:SetScript("OnHide", function() popup:Hide() end)
+	PL.optionsFrame = win
+	current = order[1]
+end
+
+function PL.RefreshOptions()
+	if win and win:IsShown() then Layout() end
+end
+
+function PL.ToggleOptions(page, forceShow)
+	if not win then CreateOptions() end
+	if win:IsShown() and not forceShow then win:Hide() return end
+	win:Show()
+	ShowPage(page or current)
+end
+
+function PL.RegisterBlizzardPanel()
+	if not InterfaceOptions_AddCategory then return end
+	local panel = CreateFrame("Frame")
+	panel.name = "FISHPLATES"
+	local b = Button(panel, "Open FISHPLATES settings", 220, function() PL.ToggleOptions(nil, true) end)
+	b:SetPoint("TOPLEFT", 16, -16)
+	InterfaceOptions_AddCategory(panel)
+end
+end)(...)
