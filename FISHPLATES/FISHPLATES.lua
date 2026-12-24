@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.10.0"
+PL.version = "1.11.0"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -48,6 +48,7 @@ local defaults = {
 	hideMode = "hide",              -- "hide" or "alpha": how Blizzard's own plate is hidden
 	classColors = true,
 	showFriendlyPlates = true,
+	neutralBars = false,            -- health bar on neutral mobs you are not fighting
 	namePos = "below",              -- below | above (enemy plates)
 	nameOffsetX = 0, nameOffsetY = 0,
 	threat = true, threatMode = "auto",   -- auto | tank | dps
@@ -129,11 +130,11 @@ local defaults = {
 	barAlpha = 1, bgTint = false, barSpark = false, barShade = false, reverseFill = false,
 	enemyClassColors = false,
 	units = {
-		enemyNPC       = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		enemyPlayer    = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		neutralNPC     = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		friendlyNPC    = { enabled = false, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		friendlyPlayer = { enabled = true, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		enemyNPC       = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		enemyPlayer    = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		neutralNPC     = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		friendlyNPC    = { enabled = false, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		friendlyPlayer = { enabled = true, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
 	},
 	colors = {
 		barBackground = { 0.00, 0.00, 0.00 },
@@ -610,13 +611,18 @@ local function ScanUnitAuras(guid, unit, now)
 		if not name then break end
 		local e = GetEntry(guid, "d" .. (spellID or name), "d")
 		local casterGUID = caster and UnitGUID(caster)
-		e.name, e.icon, e.count, e.dtype = name, icon, count or 0, dtype
-		e.duration, e.expires, e.seen = duration or 0, expires or 0, true
-		e.spellID = spellID
-		e.casterGUID = casterGUID
-		e.casterName = caster and UnitName(caster) or e.casterName
-		e.mine = (casterGUID == playerGUID or casterGUID == petGUID) and true or false
-		e.ccType = CCFromSpell(spellID, name)
+		-- the caster is often unknown for other players, and without a pet petGUID is nil too
+		local mine = casterGUID ~= nil and (casterGUID == playerGUID or casterGUID == petGUID)
+		-- someone else's copy of the same spell must not replace yours
+		if mine or not (e.seen and e.mine) then
+			e.name, e.icon, e.count, e.dtype = name, icon, count or 0, dtype
+			e.duration, e.expires, e.seen = duration or 0, expires or 0, true
+			e.spellID = spellID
+			e.casterGUID = casterGUID
+			e.casterName = caster and UnitName(caster) or e.casterName
+			e.mine = mine
+			e.ccType = CCFromSpell(spellID, name)
+		end
 		if duration and duration > 0 and spellID then durCache[spellID] = duration end
 	end
 
@@ -677,6 +683,11 @@ local function OnCombatLog(_, _, _, sub, _, srcGUID, srcName, _, _, dstGUID, dst
 		if mark == 2 ^ (i - 1) then info.raid = i end
 	end
 	local key = kind .. (spellID or spellName)
+	-- another player's copy of your debuff must not take over or remove your icon
+	if kind == "d" and not mine and not cc then
+		local own = auraDB[dstGUID] and auraDB[dstGUID][key]
+		if own and own.mine and not (own.expires and own.expires > 0 and own.expires < GetTime()) then return end
+	end
 	if sub == "SPELL_AURA_APPLIED" or sub == "SPELL_AURA_REFRESH" then
 		local e = GetEntry(dstGUID, key, kind)
 		local dur = durCache[spellID]
@@ -1405,6 +1416,23 @@ local function SkinPlate(plate)
 end
 
 -- ===================================================================== per-plate update
+-- A neutral mob you have nothing to do with: not your target, unhurt, not fighting
+-- you, not casting, and without your debuff or crowd control on it.
+local function IsIdleNeutral(P, now)
+	if P.preview then return not (P.fakeTarget or P.plate.state.low) end
+	if P.isTarget or ThreatStatus(P.threat) > 0 or P.castbar:IsShown() then return false end
+	local _, hpMax = P.healthbar:GetMinMaxValues()
+	if P.healthbar:GetValue() < hpMax then return false end
+	-- the client turns the name red once the mob is in combat with you
+	local r, g, b = P.nameText:GetTextColor()
+	if r and r > 0.9 and g < 0.2 and b < 0.2 then return false end
+	for _, e in pairs(P.guid and auraDB[P.guid] or {}) do
+		if e.kind == "d" and (e.mine or e.ccType)
+			and (not e.expires or e.expires == 0 or e.expires > now) then return false end
+	end
+	return true
+end
+
 local sideCache = {}     -- [name] = true if friendly, false if attackable (learned from target/mouseover)
 local groupClasses = {}
 PL.showFriends = false
@@ -1767,13 +1795,6 @@ local function SetBarBackground(P, r, g, b, a)
 	else
 		P.c.health.bg:SetTexture(r, g, b, a)
 	end
-end
-
--- "Dread Scarab" -> "D. Scarab": every word but the last becomes its first letter (UTF-8 safe)
-function PL.Abbreviate(name)
-	local head, last = name:match("^(.*%S)%s+(%S+)$")
-	if not head then return name end
-	return (head:gsub("%S+", function(word) return word:match("^[%z\1-\127\194-\244][\128-\191]*") .. "." end)) .. " " .. last
 end
 
 local function SetCachedText(P, key, fontString, text)
@@ -2259,10 +2280,10 @@ local function UpdatePlate(plate, now, inCombat)
 	P.noAuras, P.noCast = not U.auras, not U.cast
 	P.U, P.iconsHidden = U, db.hideIcons[name] ~= nil
 	local scale = (P.isTarget and db.targetScale or 1) * U.scale
-	local nameOnly = targetName or U.nameOnly
+	local idleNeutral = unitType == "neutralNPC" and not db.neutralBars and IsIdleNeutral(P, now)
+	local nameOnly = targetName or U.nameOnly or idleNeutral
 	local anchorKey = (nameOnly and "o" or "b") .. U.namePos
-	SetCachedText(P, "lastNameText", c.name,
-		(U.showName or nameOnly) and (U.abbreviate and PL.Abbreviate(name) or name) or "")
+	SetCachedText(P, "lastNameText", c.name, (U.showName or nameOnly) and name or "")
 	if P.nameAnchorKey ~= anchorKey then
 		P.nameAnchorKey, P.nameOnly = anchorKey, nameOnly
 		ApplyNameAnchor(P)
@@ -2284,8 +2305,8 @@ local function UpdatePlate(plate, now, inCombat)
 	elseif unitType == "enemyPlayer" then
 		col = db.colors.enemyPlayerName
 	elseif unitType == "neutralNPC" then
-		-- without its bar a neutral mob keeps the game's familiar yellow name
-		col = nameOnly and db.colors.neutral or db.colors.neutralName
+		-- without a bar the name carries the yellow, like the game's own names
+		col = idleNeutral and db.colors.neutral or db.colors.neutralName
 	else
 		col = db.colors.enemyName
 	end
@@ -2298,7 +2319,7 @@ local function UpdatePlate(plate, now, inCombat)
 		TextColor(c.name, nameColorR, nameColorG, nameColorB)
 	end
 	if nameOnly then
-		-- friendly: the name and nothing else
+		-- the name and nothing else
 		SetFrameShown(P, "healthVisible", c.health, false)
 		if P.castVisible then c.cast:Hide() end
 		P.castVisible, P.castIconVisible = false, false
@@ -4294,7 +4315,7 @@ local function BuildPages()
 		pages[p].previewUnit = unit[3]
 		Header(p, unit[2] .. " plates")
 		Toggle(p, key .. "enabled", "Show these plates")
-		Toggle(p, key .. "nameOnly", unit[1] == "neutralNPC" and "Hide yellow bar (name only)" or "Name only (no bar)")
+		Toggle(p, key .. "nameOnly", "Name only (no bar)")
 		Slider(p, key .. "scale", unit[2] .. " size", 0.5, 1.8, 0.05)
 		Header(p, "On the plate")
 		Toggle(p, key .. "healthText", "Health text")
@@ -4305,7 +4326,6 @@ local function BuildPages()
 		Color(p, unit[5], unit[2] .. " name")
 		Header(p, unit[2] .. " name")
 		Toggle(p, key .. "showName", "Show name")
-		Toggle(p, key .. "abbreviate", "Abbreviate names (D. Scarab)")
 		Option(p, key .. "namePos", "Name position", C("above", "Above bar", "below", "Below bar"))
 		Slider(p, key .. "nameWidth", "Maximum name width", 60, 320, 4)
 		Slider(p, key .. "nameSize", "Name size (0 = global font size)", 0, 28, 1)
@@ -4321,6 +4341,11 @@ local function BuildPages()
 		Toggle(p, key .. "eliteTag", "Elite '+' next to level")
 		Toggle(p, key .. "raidIcon", "Raid marker")
 		Toggle(p, key .. "level", "Level (if enabled)")
+		if unit[1] == "neutralNPC" then
+			Header(p, "Idle neutral mobs")
+			Toggle(p, "neutralBars", "Health bar before you engage them")
+			Note(p, "Off: only the name, until you target, damage or debuff the mob, or it fights you or casts.")
+		end
 		if unit[1] == "friendlyPlayer" then
 			Toggle(p, "classColors", "Class-coloured names")
 			Note(p, "A player's class is known once you see them: target, mouseover, group, guild, chat or combat. Until then the name uses the friendly player colour.")

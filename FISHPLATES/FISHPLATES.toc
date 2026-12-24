@@ -2,7 +2,7 @@
 ## Title: |TInterface\AddOns\FISHPLATES\images\nemo:14|t FISHPLATES
 ## Notes: Plater-style nameplates for 5.4.8 with a resizable settings window and profiles.
 ## Author: Claude
-## Version: 1.10.0
+## Version: 1.11.0
 ## SavedVariables: FISHPLATESDB
 ## OptionalDeps: LibSharedMedia-3.0, LibDataBroker-1.1, ElvUI, Tukui
 
