@@ -64,6 +64,7 @@ local defaults = {
 	levelColorMode = "difficulty",  -- difficulty | custom
 	showAuras = true, auraSize = 18, auraMax = 6,
 	auraShape = "square", auraTimers = true, auraKindBadge = false,
+	keepAuras = true,               -- best guess when a plate's unit is unknown
 	auraGap = 1, auraYOffset = 0,
 	buffMode = "all",               -- enemy buffs: off | own | stealable | all
 	buffPos = "row",              -- row | above | left | right
@@ -1369,6 +1370,7 @@ local function SkinPlate(plate)
 	plate:HookScript("OnHide", function(self)
 		local P = self.PL
 		if P then
+			PL.Remember(P)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
 		end
 	end)
@@ -1533,9 +1535,58 @@ local function CountPlates()
 	end
 end
 
+-- The client can hide a plate and show it again (or another frame) in the same place.
+-- Remember what was there, so the link survives without another mouseover.
+PL.lost = {}     -- [guid] = { name, x, y, frac, mark, t }
+function PL.Remember(P)
+	if P.guid and P.x then
+		PL.lost[P.guid] = { name = P.lastName, x = P.x, y = P.y, frac = P.frac, mark = P.mark, t = GetTime() }
+	end
+end
+local function Recall(P, name)
+	if not P.x then return end
+	local now, found, hits = GetTime(), nil, 0
+	for guid, was in pairs(PL.lost) do
+		if now - was.t > 30 then
+			PL.lost[guid] = nil
+		elseif now - was.t <= 1.5 and not claimed[guid] and was.name == name and was.mark == P.mark
+			and abs(was.x - P.x) <= 20 and abs(was.y - P.y) <= 20 and abs(was.frac - P.frac) <= 0.05 then
+			found, hits = guid, hits + 1
+		end
+	end
+	if hits == 1 then
+		PL.lost[found] = nil
+		return found
+	end
+end
+
+-- Kept auras: give an unknown plate a remembered same-named unit that no other plate
+-- holds, nearest to where it was last seen. Can be wrong; mouseover or target corrects it.
+function PL.GuessGUID(P, name, mark, frac)
+	local now, best, bestScore = GetTime(), nil, nil
+	for guid, info in pairs(guidInfo) do
+		local live = false
+		for _, e in pairs(auraDB[guid] or {}) do
+			if e.kind == "d" and (not e.expires or e.expires == 0 or e.expires > now) then live = true break end
+		end
+		local healthFits = not (info.hp and info.max and info.max > 0) or abs(info.hp / info.max - frac) <= 0.05
+		if live and info.name == name and not claimed[guid] and healthFits
+			and (not info.raid or info.raid == mark) then
+			local was = PL.lost[guid]
+			local score = was and P.x and (abs(was.x - P.x) + abs(was.y - P.y)) or 100000
+			if not best or score < bestScore or (score == bestScore and guid < best) then
+				best, bestScore = guid, score
+			end
+		end
+	end
+	return best
+end
+
 -- A plate that left the screen comes back anonymous. Re-link it only when the evidence
 -- points at exactly one unit: raid marker, then health, then a unique name.
 local function RecoverGUID(P, name)
+	local recalled = Recall(P, name)
+	if recalled then return recalled end
 	local mark = RaidIndex(P)
 	local _, hpMax = P.healthbar:GetMinMaxValues()
 	local hp = P.healthbar:GetValue()
@@ -1554,6 +1605,7 @@ local function RecoverGUID(P, name)
 	end
 	if healthHits == 1 then return byHealth end
 	if nameCount[name] == 1 and nameHits == 1 then return byName end
+	if db.keepAuras then return PL.GuessGUID(P, name, mark, hpMax > 0 and hp / hpMax or 1) end
 end
 
 local function MatchUnit(plate, P, name)
@@ -1563,6 +1615,11 @@ local function MatchUnit(plate, P, name)
 		return
 	end
 	P.isTarget = false
+	-- where this plate is and what it shows, in case the client hides it
+	P.x, P.y = plate:GetCenter()
+	local _, most = P.healthbar:GetMinMaxValues()
+	P.frac = most > 0 and P.healthbar:GetValue() / most or 1
+	P.mark = RaidIndex(P)
 	if UnitExists("target") and plate:GetAlpha() >= 0.99 and UnitName("target") == name then
 		P.isTarget = true
 		-- Right after a target change the old plate can still be at full alpha, so
@@ -4298,6 +4355,7 @@ local function BuildPages()
 	Toggle(p, "showAuras", "Show aura icons")
 	Toggle(p, "auraKindBadge", "Mark buffs (B) / debuffs (D) on icons")
 	Toggle(p, "auraTimers", "Show timers")
+	Toggle(p, "keepAuras", "Keep auras on nameplates")
 	Option(p, "debuffMode", "Debuffs", C("mine", "Only mine", "all", "Everyone's"))
 	Slider(p, "auraMax", "Maximum debuff icons", 1, 14, 1)
 	Header(p, "Buffs (helpful, on the enemy)")
