@@ -117,7 +117,7 @@ local defaults = {
 	hpColorMode = "custom",         -- custom | bar | health
 	hpSeparator = "paren", hpPercentSign = true,
 	keepOnScreen = "all", screenMargin = 4,   -- off | target | all
-	updateInterval = 0.2,
+	updateInterval = 0.05,
 	nameOutline = "SHADOW", hpOutline = "global", castOutline = "global", auraOutline = "global",
 	targetScale = 1.1,
 	targetBackground = false,
@@ -1364,12 +1364,23 @@ local function SkinPlate(plate)
 	local function rehide() HideBlizzard(parts) end
 	if parts.barFrame then parts.barFrame:HookScript("OnShow", rehide) end
 	if parts.nameFrame then parts.nameFrame:HookScript("OnShow", rehide) end
+	-- A reused plate still wears the previous unit's look: keep ours hidden until
+	-- it has been updated, which happens on the next frame.
+	local function Stale(P)
+		P.c:Hide()
+		P.plateVisible, P.fresh = nil, true
+	end
+	Stale(parts)
 	plate:HookScript("OnShow", function(self)
-		if self.PL then HideBlizzard(self.PL) end
+		if self.PL then
+			HideBlizzard(self.PL)
+			Stale(self.PL)
+		end
 	end)
 	plate:HookScript("OnHide", function(self)
 		local P = self.PL
 		if P then
+			Stale(P)
 			PL.Remember(P)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
 		end
@@ -2145,6 +2156,7 @@ end
 local function UpdatePlate(plate, now, inCombat)
 	local P = plate.PL
 	local c = P.c
+	P.fresh = nil
 	if P.layoutCombat ~= inCombat then LayoutPlate(plate, inCombat) end
 	HideBlizzard(P)
 	local name = P.nameText:GetText() or ""
@@ -2201,7 +2213,9 @@ local function UpdatePlate(plate, now, inCombat)
 		unitType = (kind == "neutral") and "neutralNPC" or "enemyNPC"
 	end
 	local U = db.units[unitType]
-	local visible = U.enabled and not ExtraHidden(P.guid, name)
+	-- a hidden friendly NPC still shows its name while it is your target
+	local targetName = not U.enabled and unitType == "friendlyNPC" and P.isTarget
+	local visible = (U.enabled or targetName) and not ExtraHidden(P.guid, name)
 	SetFrameShown(P, "plateVisible", c, visible)
 	if not visible then
 		c.ccFrame:Hide(); P.ccKey, P.ccPad = "", 0
@@ -2214,7 +2228,7 @@ local function UpdatePlate(plate, now, inCombat)
 	P.noAuras, P.noCast = not U.auras, not U.cast
 	P.U, P.iconsHidden = U, db.hideIcons[name] ~= nil
 	local scale = (P.isTarget and db.targetScale or 1) * U.scale
-	local nameOnly = U.nameOnly
+	local nameOnly = targetName or U.nameOnly
 	local anchorKey = (nameOnly and "o" or "b") .. db.namePos
 	SetCachedText(P, "lastNameText", c.name, (db.showName or nameOnly) and name or "")
 	if P.nameAnchorKey ~= anchorKey then
@@ -2519,7 +2533,34 @@ local function Scan()
 	numChildren = n
 end
 
+local function SafeUpdate(plate, now, inCombat)
+	local ok, err = pcall(UpdatePlate, plate, now, inCombat)
+	if not ok and not reported[err] then
+		reported[err] = true
+		Print("error: " .. tostring(err))
+	end
+end
+
+-- New or reused plates are styled at once, without waiting for the refresh tick.
+local function UpdateFreshPlates()
+	local now, inCombat
+	for i = 1, #plates do
+		local plate = plates[i]
+		if plate.PL.fresh and plate:IsShown() then
+			if not now then
+				now = GetTime()
+				inCombat = UnitAffectingCombat("player") and true or false
+				CountPlates()
+			end
+			SafeUpdate(plate, now, inCombat)
+		end
+	end
+	if now then PL.OrderPlates() end
+end
+
 local function OnUpdate(_, elapsed)
+	-- checked every frame: it only compares a child count unless a plate was added
+	Scan()
 	acc = acc + elapsed
 	purgeAcc = purgeAcc + elapsed
 	cvarAcc = cvarAcc + elapsed
@@ -2530,7 +2571,8 @@ local function OnUpdate(_, elapsed)
 		if plate:IsShown() then PL.TickTimers(plate.PL, frameTime) end
 	end
 	if acc < (db.updateInterval or 0.05) then
-		-- cast bars are updated every frame; everything else stays on the slower tick
+		-- new plates and cast bars are updated every frame; the rest stays on the slower tick
+		UpdateFreshPlates()
 		local now = GetTime()
 		for i = 1, #plates do
 			local plate = plates[i]
@@ -2552,7 +2594,6 @@ local function OnUpdate(_, elapsed)
 		return
 	end
 	acc = 0
-	Scan()
 	if cvarAcc > 1 then cvarAcc = 0 PL.showFriends = (GetCVar("nameplateShowFriends") == "1") end
 	if purgeAcc > 20 then purgeAcc = 0 PurgeAuras() end
 	-- in battlegrounds and arenas the scoreboard lists every player's class
@@ -2567,13 +2608,7 @@ local function OnUpdate(_, elapsed)
 	CountPlates()
 	for i = 1, #plates do
 		local plate = plates[i]
-		if plate:IsShown() then
-			local ok, err = pcall(UpdatePlate, plate, now, inCombat)
-			if not ok and not reported[err] then
-				reported[err] = true
-				Print("error: " .. tostring(err))
-			end
-		end
+		if plate:IsShown() then SafeUpdate(plate, now, inCombat) end
 	end
 	PL.OrderPlates()
 end
@@ -2965,6 +3000,15 @@ local function ApplyLook110()
 	root.look110 = true
 	for _, p in pairs(root.profiles) do
 		p.glowShape, p.healthTextMode = "round", "precise"
+	end
+end
+
+-- 1.11: faster refresh by default; profiles still on the old default move over once
+local function ApplyRefresh111()
+	if root.refresh111 then return end
+	root.refresh111 = true
+	for _, p in pairs(root.profiles) do
+		if p.updateInterval == 0.2 then p.updateInterval = 0.05 end
 	end
 end
 
@@ -3361,6 +3405,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		ApplyLook18()
 		ApplyLook19()
 		ApplyLook110()
+		ApplyRefresh111()
 		-- 1.6: the settings window now opens at 120%
 		if not root.scale16 then
 			root.scale16 = true
