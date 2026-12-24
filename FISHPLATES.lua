@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.9.0"
+PL.version = "1.10.0"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -51,7 +51,7 @@ local defaults = {
 	namePos = "below",              -- below | above (enemy plates)
 	nameOffsetX = 0, nameOffsetY = 0,
 	threat = true, threatMode = "auto",   -- auto | tank | dps
-	showHealthText = true, healthTextMode = "both",
+	showHealthText = true, healthTextMode = "precise",
 	healthTextInCombat = true, healthTextOutOfCombat = true,
 	showName = true,
 	nameSize = 0, hpSize = 0, castTextSize = 0, auraTextSize = 0,   -- 0 = use global size
@@ -106,7 +106,7 @@ local defaults = {
 	targetParticles = "off",
 	particleCount = 10, particleSize = 9, particleSpeed = 0.4,
 	targetGlowOn = true, barGlowOn = false,
-	glowShape = "edges", glowSides = "both", glowSize = 10, glowAlpha = 0.3, glowLine = 1,
+	glowShape = "round", glowSides = "both", glowSize = 10, glowAlpha = 0.3, glowLine = 1,
 	xOffset = 0, auraXOffset = 0,
 	raidOffsetX = 0, raidOffsetY = 0, levelOffsetX = 0, levelOffsetY = 0,
 	castTextOffsetX = 0, castTextOffsetY = 0, castTimeOffsetX = 0, castTimeOffsetY = 0,
@@ -2875,6 +2875,15 @@ local function ApplyLook19()
 	for _, p in pairs(root.profiles) do p.ccShowName = false end
 end
 
+-- 1.10: soft round halo and precise percentage are the defaults; move saved profiles over once
+local function ApplyLook110()
+	if root.look110 then return end
+	root.look110 = true
+	for _, p in pairs(root.profiles) do
+		p.glowShape, p.healthTextMode = "round", "precise"
+	end
+end
+
 local function UseProfile(name)
 	root.profiles[name] = PrepareProfile(root.profiles[name] or {})
 	root.chars[charKey] = name
@@ -3267,6 +3276,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		ApplyNemoLook17()
 		ApplyLook18()
 		ApplyLook19()
+		ApplyLook110()
 		-- 1.6: the settings window now opens at 120%
 		if not root.scale16 then
 			root.scale16 = true
