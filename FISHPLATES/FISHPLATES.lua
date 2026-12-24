@@ -1599,6 +1599,12 @@ local function RecoverGUID(P, name)
 	local recalled = Recall(P, name)
 	if recalled then return recalled end
 	local mark = RaidIndex(P)
+	-- in combat with you: threat glow, or the client has turned the name red
+	local nr, ng, nb = P.nameText:GetTextColor()
+	local engaged = ThreatStatus(P.threat) > 0 or (nr and nr > 0.9 and ng < 0.2 and nb < 0.2)
+	-- a neutral mob that is not fighting you stays yellow and has nothing to restore
+	local r, g, b = P.healthbar:GetStatusBarColor()
+	if not (mark or engaged) and Classify(r or 1, g or 0, b or 0) == "neutral" then return end
 	local _, hpMax = P.healthbar:GetMinMaxValues()
 	local hp = P.healthbar:GetValue()
 	local damaged = hp < hpMax and hpCount[HealthKey(name, hp, hpMax)] == 1
@@ -1615,6 +1621,8 @@ local function RecoverGUID(P, name)
 		end
 	end
 	if healthHits == 1 then return byHealth end
+	-- name alone is too weak for an untouched mob: at full health it must be fighting you
+	if hp >= hpMax and not engaged then return end
 	if nameCount[name] == 1 and nameHits == 1 then return byName end
 	if db.keepAuras then return PL.GuessGUID(P, name, mark, hpMax > 0 and hp / hpMax or 1) end
 end
