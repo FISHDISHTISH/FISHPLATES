@@ -116,7 +116,7 @@ local defaults = {
 	hpColorMode = "custom",         -- custom | bar | health
 	hpSeparator = "paren", hpPercentSign = true,
 	keepOnScreen = "all", screenMargin = 4,   -- off | target | all
-	updateInterval = 0.05,
+	updateInterval = 0.2,
 	nameOutline = "SHADOW", hpOutline = "global", castOutline = "global", auraOutline = "global",
 	targetScale = 1.1,
 	targetBackground = false,
