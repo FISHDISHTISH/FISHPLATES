@@ -118,7 +118,7 @@ local defaults = {
 	hpSeparator = "paren", hpPercentSign = true,
 	keepOnScreen = "all", screenMargin = 4,   -- off | target | all
 	updateInterval = 0.05,
-	nameOutline = "SHADOW", hpOutline = "global", castOutline = "global", auraOutline = "global",
+	nameOutline = "global", hpOutline = "global", castOutline = "global", auraOutline = "global",
 	targetScale = 1.1,
 	targetBackground = false,
 	targetArrows = true, arrow = "Arrow63",
@@ -129,11 +129,11 @@ local defaults = {
 	barAlpha = 1, bgTint = false, barSpark = false, barShade = false, reverseFill = false,
 	enemyClassColors = false,
 	units = {
-		enemyNPC       = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 0, hpAlpha = 0, nameOutline = "global", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		enemyPlayer    = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 0, hpAlpha = 0, nameOutline = "global", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		neutralNPC     = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 0, hpAlpha = 0, nameOutline = "global", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		friendlyNPC    = { enabled = false, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 0, hpAlpha = 0, nameOutline = "global", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
-		friendlyPlayer = { enabled = true, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 0, hpAlpha = 0, nameOutline = "global", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		enemyNPC       = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		enemyPlayer    = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		neutralNPC     = { enabled = true, nameOnly = false, scale = 1, healthText = true, auras = true, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		friendlyNPC    = { enabled = false, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
+		friendlyPlayer = { enabled = true, nameOnly = true,  scale = 1, healthText = true, auras = false, cast = true, nameSize = 0, hpSize = 0, nameAlpha = 1, hpAlpha = 0, showName = true, abbreviate = false, namePos = "below", nameWidth = 180, nameOffsetX = 0, nameOffsetY = 0, nameShadow = "global", nameOutline = "SHADOW", hpOutline = "global", bossIcon = true, eliteTag = true, raidIcon = true, level = true },
 	},
 	colors = {
 		barBackground = { 0.00, 0.00, 0.00 },
@@ -1100,7 +1100,8 @@ local function PlaceAuras(c, n, nb, showHealthText, leftPad, rightPad)
 	local size, gap = db.auraSize, db.auraGap
 	local total = n * size + (n - 1) * gap
 	local yoff = 5 + db.auraYOffset
-	if db.showName and db.namePos == "above" then yoff = yoff + (c.nameSizeNow or Sized("nameSize")) + 2 end
+	local N = c.U or db
+	if N.showName and N.namePos == "above" then yoff = yoff + (c.nameSizeNow or Sized("nameSize")) + 2 end
 	if showHealthText and db.healthTextPosition == "above" then
 		yoff = yoff + (c.hpSizeNow or Sized("hpSize")) + 5
 	end
@@ -1138,7 +1139,8 @@ local function PlaceCastBar(c)
 	c.cast:SetWidth(c:GetWidth() + db.castExtraWidth)
 	local nameSize = c.nameSizeNow or Sized("nameSize")
 	-- cast bar sits under the name when the name is below the bar
-	local castY = (db.namePos == "above" or not db.showName) and -4 or -(nameSize + 8)
+	local N = c.U or db
+	local castY = (N.namePos == "above" or not N.showName) and -4 or -(nameSize + 8)
 	c.cast:ClearAllPoints()
 	c.cast:SetPoint("TOP", c, "BOTTOM", db.castOffsetX, castY + db.castOffsetY)
 end
@@ -1150,6 +1152,19 @@ local function ApplyUnitFonts(P, U)
 	c.hpSizeNow = U.hpSize > 0 and U.hpSize or Sized("hpSize")
 	StyleText(c.name, c.nameSizeNow, "name", U.nameOutline ~= "global" and U.nameOutline or nil,
 		nil, U.nameAlpha > 0 and U.nameAlpha or nil)
+	c.U = U
+	if U.nameShadow == "on" then
+		c.name:SetShadowColor(0, 0, 0, 0.9)
+		c.name:SetShadowOffset(1, -1)
+	elseif U.nameShadow == "off" then
+		c.name:SetShadowOffset(0, 0)
+	end
+	if db.keepOnScreen ~= "off" then
+		local m = db.screenMargin
+		local above = db.auraSize + 8 + (U.namePos == "above" and c.nameSizeNow or 0)
+		local below = (U.namePos == "below" and c.nameSizeNow + 4 or 0) + db.castHeight + 6
+		c:SetClampRectInsets(-m, m, above + m, -(below + m))
+	end
 	local outline = U.hpOutline ~= "global" and U.hpOutline or db.hpOutline
 	StyleText(c.hp, c.hpSizeNow, "hp", outline, db.hpFont, U.hpAlpha > 0 and U.hpAlpha or nil)
 	local shadow = db.hpShadow == "on" or (db.hpShadow == "global" and (db.fontShadow or outline == "SHADOW"))
@@ -1165,22 +1180,23 @@ end
 
 local function ApplyNameAnchor(P)
 	local c = P.c
+	local N = c.U or db
 	c.name:ClearAllPoints()
 	c.name:SetJustifyH("CENTER")
-	c.name:SetWidth(db.nameWidth)
+	c.name:SetWidth(N.nameWidth)
 	if P.nameOnly then
-		c.name:SetPoint("CENTER", c, "CENTER", db.nameOffsetX, db.nameOffsetY)
-	elseif db.namePos == "above" then
-		local yOffset = 3 + db.nameOffsetY
+		c.name:SetPoint("CENTER", c, "CENTER", N.nameOffsetX, N.nameOffsetY)
+	elseif N.namePos == "above" then
+		local yOffset = 3 + N.nameOffsetY
 		if db.healthTextPosition == "above" then yOffset = yOffset + (c.hpSizeNow or Sized("hpSize")) + 6 end
-		c.name:SetPoint("BOTTOM", c, "TOP", db.nameOffsetX, yOffset)
+		c.name:SetPoint("BOTTOM", c, "TOP", N.nameOffsetX, yOffset)
 	else
 		local drop = 0
 		if db.castAttach == "attached" and db.showCast and not P.noCast
 			and (db.castNameSpace == "reserve" or P.casting) then
 			drop = db.castHeight + db.castGap + 1
 		end
-		c.name:SetPoint("TOP", c, "BOTTOM", db.nameOffsetX, -3 - drop + db.nameOffsetY)
+		c.name:SetPoint("TOP", c, "BOTTOM", N.nameOffsetX, -3 - drop + N.nameOffsetY)
 	end
 end
 
@@ -1753,6 +1769,13 @@ local function SetBarBackground(P, r, g, b, a)
 	end
 end
 
+-- "Dread Scarab" -> "D. Scarab": every word but the last becomes its first letter (UTF-8 safe)
+function PL.Abbreviate(name)
+	local head, last = name:match("^(.*%S)%s+(%S+)$")
+	if not head then return name end
+	return (head:gsub("%S+", function(word) return word:match("^[%z\1-\127\194-\244][\128-\191]*") .. "." end)) .. " " .. last
+end
+
 local function SetCachedText(P, key, fontString, text)
 	if P[key] == text then return end
 	P[key] = text
@@ -2126,7 +2149,7 @@ local function UpdateCC(P, now, friendly)
 			if side == "left" then
 				f:SetPoint("RIGHT", c, "LEFT", -(extra + 4 + step) + db.ccOffsetX, db.ccOffsetY)
 			elseif side == "top" then
-				local above = db.auraSize + 12 + (db.showName and db.namePos == "above" and (c.nameSizeNow or 10) or 0)
+				local above = db.auraSize + 12 + (c.U and c.U.showName and c.U.namePos == "above" and (c.nameSizeNow or 10) or 0)
 				f:SetPoint("BOTTOM", c, "TOP", (i - 1 - (n - 1) / 2) * spacing + db.ccOffsetX, above + db.ccOffsetY)
 			else
 				f:SetPoint("LEFT", c, "RIGHT", extra + 4 + step + db.ccOffsetX, db.ccOffsetY)
@@ -2237,8 +2260,9 @@ local function UpdatePlate(plate, now, inCombat)
 	P.U, P.iconsHidden = U, db.hideIcons[name] ~= nil
 	local scale = (P.isTarget and db.targetScale or 1) * U.scale
 	local nameOnly = targetName or U.nameOnly
-	local anchorKey = (nameOnly and "o" or "b") .. db.namePos
-	SetCachedText(P, "lastNameText", c.name, (db.showName or nameOnly) and name or "")
+	local anchorKey = (nameOnly and "o" or "b") .. U.namePos
+	SetCachedText(P, "lastNameText", c.name,
+		(U.showName or nameOnly) and (U.abbreviate and PL.Abbreviate(name) or name) or "")
 	if P.nameAnchorKey ~= anchorKey then
 		P.nameAnchorKey, P.nameOnly = anchorKey, nameOnly
 		ApplyNameAnchor(P)
@@ -2260,7 +2284,8 @@ local function UpdatePlate(plate, now, inCombat)
 	elseif unitType == "enemyPlayer" then
 		col = db.colors.enemyPlayerName
 	elseif unitType == "neutralNPC" then
-		col = db.colors.neutralName
+		-- without its bar a neutral mob keeps the game's familiar yellow name
+		col = nameOnly and db.colors.neutral or db.colors.neutralName
 	else
 		col = db.colors.enemyName
 	end
@@ -2851,6 +2876,26 @@ local function DeepCopy(t)
 end
 
 local function Migrate(p)
+	-- 1.11: name settings moved from the shared Texts page to each unit type
+	p.units = p.units or {}
+	local moved
+	for unitType in pairs(defaults.units) do
+		local u = p.units[unitType] or {}
+		p.units[unitType] = u
+		if u.namePos == nil then
+			moved = true
+			for _, key in ipairs({ "showName", "namePos", "nameWidth", "nameOffsetX", "nameOffsetY", "nameShadow" }) do
+				if p[key] ~= nil then u[key] = p[key] end
+			end
+			if (u.nameSize or 0) == 0 then u.nameSize = p.nameSize end
+			if (u.nameOutline or "global") == "global" and p.nameOutline ~= "global" then u.nameOutline = p.nameOutline end
+			if (u.nameAlpha or 0) == 0 then u.nameAlpha = p.nameAlpha end
+		end
+	end
+	if moved then
+		p.showName, p.namePos, p.nameWidth, p.nameOffsetX, p.nameOffsetY = nil, nil, nil, nil, nil
+		p.nameShadow, p.nameSize, p.nameOutline, p.nameAlpha = nil, nil, nil, nil
+	end
 	if p.executeStyle then
 		p.executeRecolor = p.executeStyle ~= "glow"
 		p.executeGlow = p.executeStyle ~= "colour"
@@ -3098,6 +3143,9 @@ function PL.ApplyPreset(presetName)
 				local v = preset.values[key]
 				if v == nil then v = defaults[key] end
 				db[key] = v
+			end
+			for _, U in pairs(db.units) do
+				U.namePos, U.nameSize = preset.values.namePos or "below", 0
 			end
 			PL.ApplyAll()
 			return true
@@ -3915,7 +3963,8 @@ local function Select(page, label, choices, get, set)
 end
 
 local function Option(page, key, label, choices)
-	Select(page, label, choices, function() return db()[key] end, function(v) db()[key] = v Changed(key) end)
+	Select(page, label, choices, function() local t, k = Ref(key) return t[k] end,
+		function(v) local t, k = Ref(key) t[k] = v Changed(key) end)
 end
 
 local function Outline(page, key, label)
@@ -4182,7 +4231,7 @@ local function AllText(outline, shadow)
 	for _, kind in ipairs(TEXT_KINDS) do
 		db()[kind .. "Outline"], db()[kind .. "Shadow"] = outline, shadow
 	end
-	for _, U in pairs(db().units) do U.nameOutline, U.hpOutline = "global", "global" end
+	for _, U in pairs(db().units) do U.nameOutline, U.nameShadow, U.hpOutline = outline, shadow, "global" end
 	PL.ApplyAll()
 	PL.RefreshOptions()
 end
@@ -4226,6 +4275,12 @@ local function BuildPages()
 	Option(p, "fontOutline", "Outline", C("NONE", "None", "OUTLINE", "Outline", "THICKOUTLINE", "Thick"))
 	Toggle(p, "fontShadow", "Text shadow")
 
+	Header(p, "Quick styles for all text")
+	Note(p, "Sets outline and shadow for every text. Fine-tune each one on its own page.")
+	Action(p, "Thin (shadow only)", function() AllText("SHADOW", "on") end)
+	Action(p, "Outline, no shadow", function() AllText("OUTLINE", "off") end)
+	Action(p, "Plain", function() AllText("NONE", "off") end)
+
 	local UNITS = {
 		{ "enemyNPC", "Enemy NPC", 1, "hostile", "enemyName" },
 		{ "enemyPlayer", "Enemy player", 3, "enemyPlayer", "enemyPlayerName" },
@@ -4239,7 +4294,7 @@ local function BuildPages()
 		pages[p].previewUnit = unit[3]
 		Header(p, unit[2] .. " plates")
 		Toggle(p, key .. "enabled", "Show these plates")
-		Toggle(p, key .. "nameOnly", "Name only (no bar)")
+		Toggle(p, key .. "nameOnly", unit[1] == "neutralNPC" and "Hide yellow bar (name only)" or "Name only (no bar)")
 		Slider(p, key .. "scale", unit[2] .. " size", 0.5, 1.8, 0.05)
 		Header(p, "On the plate")
 		Toggle(p, key .. "healthText", "Health text")
@@ -4248,11 +4303,19 @@ local function BuildPages()
 		Header(p, "Colours")
 		Color(p, unit[4], unit[2] .. " bar")
 		Color(p, unit[5], unit[2] .. " name")
-		Header(p, "Text on these plates")
-		TextStyle(p, "Name", key .. "nameSize", key .. "nameOutline", "default")
-		Slider(p, key .. "nameAlpha", "Name opacity (0 = Texts page)", 0, 1, 0.05)
+		Header(p, unit[2] .. " name")
+		Toggle(p, key .. "showName", "Show name")
+		Toggle(p, key .. "abbreviate", "Abbreviate names (D. Scarab)")
+		Option(p, key .. "namePos", "Name position", C("above", "Above bar", "below", "Below bar"))
+		Slider(p, key .. "nameWidth", "Maximum name width", 60, 320, 4)
+		Slider(p, key .. "nameSize", "Name size (0 = global font size)", 0, 28, 1)
+		Slider(p, key .. "nameAlpha", "Name opacity", 0.1, 1, 0.05)
+		Outline(p, key .. "nameOutline", "Name outline")
+		Option(p, key .. "nameShadow", "Name shadow", C("global", "Same as global", "on", "On", "off", "Off"))
+		Pair(p, "Name position offset", key .. "nameOffsetX", key .. "nameOffsetY", -80, 80, 1)
+		Header(p, unit[2] .. " health text")
 		TextStyle(p, "Health text", key .. "hpSize", key .. "hpOutline", "default")
-		Slider(p, key .. "hpAlpha", "Health text opacity (0 = Texts page)", 0, 1, 0.05)
+		Slider(p, key .. "hpAlpha", "Health text opacity (0 = Health bar page)", 0, 1, 0.05)
 		Header(p, "Icons on these plates")
 		Toggle(p, key .. "bossIcon", "Boss skull")
 		Toggle(p, key .. "eliteTag", "Elite '+' next to level")
@@ -4310,29 +4373,12 @@ local function BuildPages()
 		for _, item in ipairs(FontChoices()) do out[#out + 1] = item end
 		return out
 	end, function() return db().hpFont end, function(v) db().hpFont = v Changed("hpFont") end)
-	Note(p, "Size, outline, shadow and opacity are on the Texts page.")
+	Slider(p, "hpSize", "Health text size (0 = global)", 0, 28, 1)
+	Slider(p, "hpAlpha", "Health text opacity", 0.1, 1, 0.05)
+	Outline(p, "hpOutline", "Health text outline")
+	Option(p, "hpShadow", "Health text shadow", C("global", "Same as global", "on", "On", "off", "Off"))
+	Pair(p, "Health text offset", "healthTextOffsetX", "healthTextOffsetY", -80, 80, 1)
 	Slider(p, "hpShadowDistance", "Shadow distance", 0.5, 4, 0.5)
-
-	p = Page("Texts")
-	Header(p, "Quick styles for all text")
-	Note(p, "Sets outline and shadow everywhere (including unit pages). Fine-tune single texts below.")
-	Action(p, "Thin (shadow only)", function() AllText("SHADOW", "on") end)
-	Action(p, "Outline, no shadow", function() AllText("OUTLINE", "off") end)
-	Action(p, "Plain", function() AllText("NONE", "off") end)
-	Header(p, "Names")
-	Toggle(p, "showName", "Show enemy names")
-	Option(p, "namePos", "Name position", C("above", "Above bar", "below", "Below bar"))
-	Slider(p, "nameWidth", "Maximum name width", 60, 320, 4)
-	TextBlock(p, "Name", "nameSize", "name", "nameOffsetX", "nameOffsetY")
-	TextBlock(p, "Health text", "hpSize", "hp", "healthTextOffsetX", "healthTextOffsetY")
-	Slider(p, "hpShadowDistance", "Health text: shadow distance", 0.5, 4, 0.5)
-	TextBlock(p, "Level", "levelSize", "level", "levelOffsetX", "levelOffsetY")
-	TextBlock(p, "Cast spell name", "castTextSize", "cast", "castTextOffsetX", "castTextOffsetY")
-	TextBlock(p, "Cast time", "castTimeSize", "castTime", "castTimeOffsetX", "castTimeOffsetY")
-	TextBlock(p, "Aura timer", "auraTextSize", "aura")
-	TextBlock(p, "Aura stacks", "stackSize", "stack")
-	TextBlock(p, "CC type label", "ccFontSize", "cc")
-	TextBlock(p, "CC timer", "ccTimeSize", "ccTime")
 
 	p = Page("Glow & execute")
 	Header(p, "Execute range")
@@ -4377,6 +4423,7 @@ local function BuildPages()
 	Option(p, "levelPos", "Position", C("inleft", "On bar, left", "inright", "On bar, right", "left", "Left of bar", "right", "Right of bar"))
 	Option(p, "levelColorMode", "Colour", C("difficulty", "By difficulty", "custom", "Chosen colour"))
 	Color(p, "level", "Chosen colour")
+	TextBlock(p, "Level", "levelSize", "level", "levelOffsetX", "levelOffsetY")
 
 	p = Page("Extra entities")
 	Header(p, "Totems, pets and summons")
@@ -4435,6 +4482,8 @@ local function BuildPages()
 	end)
 	List(p, "Nothing hidden yet.", function() return SortedKeys(db().auraBlacklist) end, nil,
 		function(key) db().auraBlacklist[key] = nil end)
+	TextBlock(p, "Aura timer", "auraTextSize", "aura")
+	TextBlock(p, "Aura stacks", "stackSize", "stack")
 
 	p = Page("Crowd control")
 	pages[p].previewCC = true
@@ -4470,6 +4519,8 @@ local function BuildPages()
 	end)
 	List(p, "No extra spells.", function() return SortedKeys(db().ccExtra) end, nil,
 		function(key) db().ccExtra[key] = nil end)
+	TextBlock(p, "CC type label", "ccFontSize", "cc")
+	TextBlock(p, "CC timer", "ccTimeSize", "ccTime")
 
 	p = Page("Cast bar")
 	Header(p, "Cast bar")
@@ -4492,6 +4543,8 @@ local function BuildPages()
 	Option(p, "castSparks", "Particles", C("off", "Off", "sparks", "Orbiting sparks", "comet", "Comets", "stars", "Twinkling stars", "embers", "Rising embers"))
 	Toggle(p, "castEdgeSpark", "Spark on the leading edge")
 	Color(p, "castSpark", "Spark colour")
+	TextBlock(p, "Cast spell name", "castTextSize", "cast", "castTextOffsetX", "castTextOffsetY")
+	TextBlock(p, "Cast time", "castTimeSize", "castTime", "castTimeOffsetX", "castTimeOffsetY")
 
 	p = Page("Target")
 	Header(p, "Current target")
@@ -4598,7 +4651,7 @@ local function BuildPages()
 	end)
 
 	-- most used pages first
-	local first = { "General", "Texts", "Crowd control", "Auras", "Cast bar", "Health bar", "Target" }
+	local first = { "General", "Enemy NPC", "Enemy player", "Neutral NPC", "Friendly NPC", "Friendly player", "Crowd control", "Auras", "Cast bar", "Health bar", "Target" }
 	local listed, sorted = {}, {}
 	for _, name in ipairs(first) do listed[name] = true sorted[#sorted + 1] = name end
 	for _, name in ipairs(order) do
