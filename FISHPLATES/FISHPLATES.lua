@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.12.2"
+PL.version = "1.12.4"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -100,7 +100,7 @@ local defaults = {
 	showCast = true, castTimer = true,
 	castIcon = true, castIconSide = "left", castExtraWidth = 0,
 	raidSize = 22, raidPos = "left",
-	nonTargetAlpha = 1,
+	nonTargetAlpha = 0.6,
 	execute = false, executeAt = 20,
 	executeRecolor = true, executeGlow = true, executePulse = true,
 	executeMarker = "zone",         -- off | line | ticks | zone | zoneline
@@ -1411,6 +1411,7 @@ local function SkinPlate(plate)
 			Stale(P)
 			PL.Remember(P)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
+			P.gameAlpha = nil
 		end
 	end)
 	plates[#plates + 1] = plate
@@ -1605,7 +1606,7 @@ local function CountPlates()
 		if plate:IsShown() then
 			local name = P.nameText:GetText() or ""
 			nameCount[name] = (nameCount[name] or 0) + 1
-			if plate:GetAlpha() >= 0.99 then fullCount[name] = (fullCount[name] or 0) + 1 end
+			if (P.gameAlpha or plate:GetAlpha()) >= 0.99 then fullCount[name] = (fullCount[name] or 0) + 1 end
 			local _, hpMax = P.healthbar:GetMinMaxValues()
 			local key = HealthKey(name, P.healthbar:GetValue(), hpMax)
 			hpCount[key] = (hpCount[key] or 0) + 1
@@ -1707,7 +1708,7 @@ local function MatchUnit(plate, P, name)
 	local _, most = P.healthbar:GetMinMaxValues()
 	P.frac = most > 0 and P.healthbar:GetValue() / most or 1
 	P.mark = RaidIndex(P)
-	if UnitExists("target") and plate:GetAlpha() >= 0.99 and UnitName("target") == name then
+	if UnitExists("target") and (P.gameAlpha or plate:GetAlpha()) >= 0.99 and UnitName("target") == name then
 		P.isTarget = true
 		-- Right after a target change the old plate can still be at full alpha, so
 		-- wait a moment, and never guess between two same-named full-alpha plates.
@@ -2656,7 +2657,15 @@ local function OnUpdate(_, elapsed)
 	local frameTime = GetTime()
 	for i = 1, #plates do
 		local plate = plates[i]
-		if plate:IsShown() then PL.TickTimers(plate.PL, frameTime) end
+		if plate:IsShown() then
+			-- The game dims every non-target plate, and our frames inherit that. Remember
+			-- its value (it marks the target), then undo it so only our setting applies.
+			-- The game writes it again each frame, so this has to run each frame too.
+			local P = plate.PL
+			P.gameAlpha = plate:GetAlpha()
+			if P.gameAlpha < 1 then plate:SetAlpha(1) end
+			PL.TickTimers(P, frameTime)
+		end
 	end
 	if acc < (db.updateInterval or 0.05) then
 		-- new plates and cast bars are updated every frame; the rest stays on the slower tick
