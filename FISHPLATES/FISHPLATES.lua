@@ -39,7 +39,7 @@ local GetTime, UnitExists, UnitName, UnitGUID = GetTime, UnitExists, UnitName, U
 -- ===================================================================== defaults
 local DB_VERSION = 2
 local defaults = {
-	width = 120, height = 12, nameWidth = 180, castHeight = 11, yOffset = 0,
+	width = 90, height = 12, nameWidth = 180, castHeight = 11, yOffset = 0,
 	combatWidth = 120, combatHeight = 12,
 	castOffsetX = 0, castOffsetY = 0,
 	texture = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever",
