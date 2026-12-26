@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.13.2"
+PL.version = "1.13.4"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -2997,10 +2997,10 @@ local function DeepCopy(t)
 end
 
 local function Migrate(p)
-	-- 1.13: the old default pointed into another addon; switch to the flat bar once
+	-- start every profile on the flat bar once; a texture picked afterwards is kept
 	if not p.flatBarDefault then
 		p.flatBarDefault = true
-		if p.texture == "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever" then p.texture = defaults.texture end
+		p.texture = defaults.texture
 	end
 	-- 1.11: name settings moved from the shared Texts page to each unit type
 	p.units = p.units or {}
@@ -3125,7 +3125,7 @@ local function RevertTheme()
 	end
 end
 
--- 1.7: NEMO's look (FojjiForever bar, bar/target glow, no cast particles or boss skull)
+-- 1.7: NEMO's look (flat bar, bar/target glow, no cast particles or boss skull)
 local function ApplyNemoLook17()
 	if root.look17 then return end
 	root.look17 = true
@@ -4316,8 +4316,6 @@ local function TextureChoices()
 		{ value = "Interface\\TargetingFrame\\UI-StatusBar", text = "Blizzard" },
 		{ value = "Interface\\RaidFrame\\Raid-Bar-Hp-Fill", text = "Blizzard raid" },
 	}
-	local fojji = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever"
-	if PL.TextureExists(fojji) then out[#out + 1] = { value = fojji, text = "FojjiForever" } end
 	local seen = {}
 	for _, item in ipairs(out) do seen[item.value] = true end
 	if PL.LSM then
