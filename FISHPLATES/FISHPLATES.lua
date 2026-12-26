@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.11.0"
+PL.version = "1.12.2"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -40,7 +40,7 @@ local GetTime, UnitExists, UnitName, UnitGUID = GetTime, UnitExists, UnitName, U
 local DB_VERSION = 2
 local defaults = {
 	width = 90, height = 12, nameWidth = 180, castHeight = 11, yOffset = 0,
-	combatWidth = 90, combatHeight = 12,
+	combatWidth = 120, combatHeight = 12,
 	castOffsetX = 0, castOffsetY = 0,
 	texture = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever",
 	font = "Interface\\AddOns\\FISHPLATES\\fonts\\Numen.ttf", fontSize = 10,
@@ -55,6 +55,7 @@ local defaults = {
 	showHealthText = true, healthTextMode = "precise",
 	healthTextInCombat = true, healthTextOutOfCombat = true,
 	showName = true,
+	nameAbbrev = "initials", nameAbbrevLength = 14,   -- NPC names, all NPC plate types
 	nameSize = 0, hpSize = 0, castTextSize = 0, auraTextSize = 0,   -- 0 = use global size
 	healthTextPosition = "center", healthTextDecimals = 1,
 	healthTextOffsetX = 0, healthTextOffsetY = 0,
@@ -1472,6 +1473,29 @@ end
 -- Player classes are only readable for some units, so remember every one we come across.
 local classCache, classCount = {}, 0
 local function ShortName(name) return (name:gsub("%s*%(%*%)$", ""):gsub("%-.*$", "")) end
+
+-- NPC names longer than "limit" letters: "initials" K. E. Guard | "last" Guard | "first" Kor'kron
+do
+	local SMALL = { of = true, the = true, ["and"] = true, de = true, la = true }
+	local CHAR = "[%z\1-\127\192-\253][\128-\191]*"
+	function PL.AbbrevName(name, style, limit)
+		if not style or style == "off" then return name end
+		local _, letters = name:gsub(CHAR, "")
+		if letters <= (limit or 14) then return name end
+		local words = {}
+		for word in name:gmatch("%S+") do words[#words + 1] = word end
+		local n = #words
+		if n < 2 then return name end
+		if style == "last" then return words[n] end
+		if style == "first" then return words[1] end
+		local out = {}
+		for i = 1, n - 1 do
+			if not SMALL[words[i]:lower()] then out[#out + 1] = words[i]:match(CHAR) .. "." end
+		end
+		out[#out + 1] = words[n]
+		return table.concat(out, " ")
+	end
+end
 local function LearnClass(name, class)
 	if not name or not class or not RAID_CLASS_COLORS[class] then return end
 	name = ShortName(name)
@@ -2087,9 +2111,14 @@ local function SetTargetArrows(P, shown)
 	end
 end
 
-local function ShortCCName(name)
-	name = (name or ""):gsub("%-.*$", ""):gsub("%s*%(%*%)$", "")
+local function ShortCCName(name, guid)
+	name = (name or ""):gsub("%s*%(%*%)$", "")
+	-- only player names carry a "-Realm" suffix; NPC names may contain real hyphens
+	local unitType = guid and tonumber(guid:sub(5, 5), 16)
+	local npc = unitType and unitType % 8 ~= 0
+	if not npc then name = name:gsub("%-.*$", "") end
 	local limit = max(3, floor(db.ccNameLength or 9))
+	if npc and #name > limit then name = PL.AbbrevName(name, "initials", limit) end
 	if #name > limit then
 		-- do not cut an accented letter in half
 		name = name:sub(1, limit - 1):gsub("[\192-\255][\128-\191]*$", "") .. "."
@@ -2178,7 +2207,7 @@ local function UpdateCC(P, now, friendly)
 			if db.ccShowName and e.casterName then
 				SetFont(f.who, nameSize, "NONE")
 				f.who:SetShadowOffset(0, 0)
-				f.who:SetText(ShortCCName(e.casterName))
+				f.who:SetText(ShortCCName(e.casterName, e.casterGUID))
 				f.who:SetTextColor(0.85, 0.85, 0.85, db.ccNameAlpha)
 				f.who:Show()
 			else
@@ -2283,7 +2312,12 @@ local function UpdatePlate(plate, now, inCombat)
 	local idleNeutral = unitType == "neutralNPC" and not db.neutralBars and IsIdleNeutral(P, now)
 	local nameOnly = targetName or U.nameOnly or idleNeutral
 	local anchorKey = (nameOnly and "o" or "b") .. U.namePos
-	SetCachedText(P, "lastNameText", c.name, (U.showName or nameOnly) and name or "")
+	-- only the drawn text is shortened: "name" stays whole for matching, lists and colours
+	local shownName = name
+	if unitType == "enemyNPC" or unitType == "neutralNPC" or unitType == "friendlyNPC" then
+		shownName = PL.AbbrevName(name, db.nameAbbrev, db.nameAbbrevLength)
+	end
+	SetCachedText(P, "lastNameText", c.name, (U.showName or nameOnly) and shownName or "")
 	if P.nameAnchorKey ~= anchorKey then
 		P.nameAnchorKey, P.nameOnly = anchorKey, nameOnly
 		ApplyNameAnchor(P)
@@ -4260,6 +4294,10 @@ end
 -- ------------------------------------------------------------------ pages
 local function BuildPages()
 	local p = Page("General")
+	Header(p, "NPC names")
+	Option(p, "nameAbbrev", "Abbreviate long names",
+		C("off", "Off", "initials", "K. E. Guard", "last", "Last word", "first", "First word"))
+	Slider(p, "nameAbbrevLength", "Abbreviate if longer than (letters)", 6, 30, 1)
 	Header(p, "Plates")
 	Toggle(p, "showFriendlyPlates", "Show friendly nameplates")
 	Pair(p, "Plate offset", "xOffset", "yOffset", -100, 100, 1)
