@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.12.4"
+PL.version = "1.13.2"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -42,7 +42,7 @@ local defaults = {
 	width = 90, height = 12, nameWidth = 180, castHeight = 11, yOffset = 0,
 	combatWidth = 95, combatHeight = 12,
 	castOffsetX = 0, castOffsetY = 0,
-	texture = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever",
+	texture = "Interface\\Buttons\\WHITE8X8",
 	font = "Interface\\AddOns\\FISHPLATES\\fonts\\Numen.ttf", fontSize = 10,
 	fontOutline = "OUTLINE", fontShadow = true,
 	hideMode = "hide",              -- "hide" or "alpha": how Blizzard's own plate is hidden
@@ -55,6 +55,7 @@ local defaults = {
 	showHealthText = true, healthTextMode = "precise",
 	healthTextInCombat = true, healthTextOutOfCombat = true,
 	showName = true,
+	castTargetName = true, interruptFlash = true,
 	nameAbbrev = "initials", nameAbbrevLength = 14,   -- NPC names, all NPC plate types
 	nameSize = 0, hpSize = 0, castTextSize = 0, auraTextSize = 0,   -- 0 = use global size
 	healthTextPosition = "center", healthTextDecimals = 1,
@@ -664,6 +665,11 @@ local function OnCombatLog(_, _, _, sub, _, srcGUID, srcName, _, _, dstGUID, dst
 			if bit.band(dstFlags, GUARDIAN_FLAG) ~= 0 then MarkExtra(dstName, "summon") end
 		end
 	end
+	if sub == "SPELL_INTERRUPT" then
+		-- for this event the last two values are the interrupted spell's id and name
+		PL.OnInterrupt(dstGUID, dstName, srcName, amount)
+		return
+	end
 	if not dstGUID or not sub:find("^SPELL_AURA_") then return end
 	auraViewCache[dstGUID] = nil
 	local cc = CCFromSpell(spellID, spellName)
@@ -781,6 +787,15 @@ local function IsNamePlate(frame)
 end
 
 -- ===================================================================== plate widgets
+-- StatusBar:SetStatusBarTexture reports nothing on this client, so test the file on a
+-- plain texture first (SetTexture returns nil for a missing file).
+do
+	local probe = CreateFrame("Frame"):CreateTexture()
+	function PL.TextureExists(path) return path and probe:SetTexture(path) and true or false end
+end
+local function SetBarTexture(bar, path)
+	bar:SetStatusBarTexture(PL.TextureExists(path) and path or "Interface\\Buttons\\WHITE8X8")
+end
 local BACKDROP = { edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 }
 local ROUND_BAR_TEXTURE = "Interface\\AddOns\\FISHPLATES\\images\\healthbar\\round_base.blp"
 local ROUND_BORDER_TEXTURES = {
@@ -1106,9 +1121,9 @@ end
 
 -- Debuffs (1..n) are centred above the bar; separate enemy buffs (n+1..n+nb) go where buffPos says.
 local function PlaceAuras(c, n, nb, showHealthText, leftPad, rightPad)
-	local key = table.concat({ n, nb, tostring(showHealthText), leftPad, rightPad }, ":")
-	if c.auraKey == key then return end
-	c.auraKey = key
+	if c.auraKey and c.akN == n and c.akB == nb and c.akH == showHealthText
+		and c.akL == leftPad and c.akR == rightPad then return end
+	c.auraKey, c.akN, c.akB, c.akH, c.akL, c.akR = true, n, nb, showHealthText, leftPad, rightPad
 	local size, gap = db.auraSize, db.auraGap
 	local total = n * size + (n - 1) * gap
 	local yoff = 5 + db.auraYOffset
@@ -1247,7 +1262,7 @@ local function LayoutPlate(plate, inCombat)
 			c.health.roundBorder:Hide()
 		end
 	else
-		if not c.health:SetStatusBarTexture(tex) then c.health:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8") end
+		SetBarTexture(c.health, tex)
 		c.health.roundBorder:Hide()
 		if db.borderSize > 0 then
 			c.health.border:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = db.borderSize })
@@ -1256,7 +1271,7 @@ local function LayoutPlate(plate, inCombat)
 			c.health.border:Hide()
 		end
 	end
-	if not c.cast:SetStatusBarTexture(tex) then c.cast:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8") end
+	SetBarTexture(c.cast, tex)
 	c.health.bg:SetVertexColor(1, 1, 1, 1)
 	if c.health.SetReverseFill then c.health:SetReverseFill(db.reverseFill) end
 	c.health.spark:SetSize(2, height)
@@ -1411,7 +1426,7 @@ local function SkinPlate(plate)
 			Stale(P)
 			PL.Remember(P)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
-			P.gameAlpha = nil
+			P.gameAlpha, P.kickStart = nil, nil
 		end
 	end)
 	plates[#plates + 1] = plate
@@ -1469,6 +1484,22 @@ local function SyncFriendlyClassColor()
 			SetCVar(cvar, enabled)
 		end
 	end
+end
+
+function PL.OnInterrupt(guid, name, who, spell)
+	if not db.interruptFlash or not guid then return end
+	local found, candidate, count = nil, nil, 0
+	for i = 1, #plates do
+		local P = plates[i].PL
+		if plates[i]:IsShown() then
+			if P.guid == guid then found = P break end
+			if not P.guid and P.castVisible and P.lastName == name then candidate, count = P, count + 1 end
+		end
+	end
+	found = found or (count == 1 and candidate)
+	if not found then return end
+	found.kickStart = GetTime()
+	found.kickText = "Interrupted" .. (who and (": " .. who:gsub("%-.*$", "")) or (spell and (": " .. spell) or ""))
 end
 
 -- Player classes are only readable for some units, so remember every one we come across.
@@ -1882,7 +1913,8 @@ local function UpdateAuras(P, now, showHealthText, ccPad)
 		P.nextScan = now + 0.1
 	end
 	local all = GetSortedAuras(P.guid, now)
-	local sortedAuras, debuffs, buffs = {}, 0, 0
+	local sortedAuras, debuffs, buffs = P.auraList, 0, 0
+	if sortedAuras then wipe(sortedAuras) else sortedAuras = {}; P.auraList = sortedAuras end
 	if db.buffPos == "row" then
 		for i = 1, min(#all, db.auraMax) do sortedAuras[i] = all[i] end
 		debuffs = #sortedAuras
@@ -1977,6 +2009,22 @@ end
 
 local function UpdateCast(P, now)
 	local c, cb = P.c, P.castbar
+	if P.kickStart then
+		local age = now - P.kickStart
+		-- a new cast replaces the message at once
+		if age < 1 and db.showCast and not P.noCast and not (age > 0.2 and cb:IsShown()) then
+			c.cast:SetValue(1)
+			c.cast:SetStatusBarColor(0.9, 0.15, 0.15)
+			c.castText:SetText(P.kickText)
+			c.castTime:SetText("")
+			c.castSpark:Hide()
+			SetParticles(c.cast, "off")
+			P.castProgress, P.castColorR, P.castFxKey, P.lastCastName, P.lastCastTime = nil, nil, nil, nil, nil
+			if not P.castVisible then P.castVisible = true; c.cast:Show() end
+			return
+		end
+		P.kickStart = nil
+	end
 	if not db.showCast or P.noCast or not cb:IsShown() then
 		if P.castVisible then c.cast:Hide(); P.castVisible = false end
 		if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
@@ -2020,7 +2068,16 @@ local function UpdateCast(P, now)
 	else
 		c.castSpark:Hide()
 	end
-	SetCachedText(P, "lastCastName", c.castText, P.castName and P.castName:GetText() or "")
+	local spellText = P.castName and P.castName:GetText() or ""
+	-- only the target and mouseover can be asked who they are casting at
+	if db.castTargetName and P.unit and UnitName(P.unit) == P.lastName then
+		local victim = UnitName(P.unit .. "target")
+		if victim then
+			if UnitIsUnit(P.unit .. "target", "player") then victim = "|cffff4040YOU|r" end
+			spellText = spellText .. " > " .. victim
+		end
+	end
+	SetCachedText(P, "lastCastName", c.castText, spellText)
 	if P.castIcon and db.castIcon then
 		local tex = P.castIcon:GetTexture()
 		if tex then
@@ -2940,6 +2997,11 @@ local function DeepCopy(t)
 end
 
 local function Migrate(p)
+	-- 1.13: the old default pointed into another addon; switch to the flat bar once
+	if not p.flatBarDefault then
+		p.flatBarDefault = true
+		if p.texture == "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever" then p.texture = defaults.texture end
+	end
 	-- 1.11: name settings moved from the shared Texts page to each unit type
 	p.units = p.units or {}
 	local moved
@@ -4251,10 +4313,11 @@ end
 local function TextureChoices()
 	local out = {
 		{ value = WHITE, text = "Flat" },
-		{ value = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever", text = "FojjiForever" },
 		{ value = "Interface\\TargetingFrame\\UI-StatusBar", text = "Blizzard" },
 		{ value = "Interface\\RaidFrame\\Raid-Bar-Hp-Fill", text = "Blizzard raid" },
 	}
+	local fojji = "Interface\\AddOns\\FojjiCore\\statusbar\\FojjiForever"
+	if PL.TextureExists(fojji) then out[#out + 1] = { value = fojji, text = "FojjiForever" } end
 	local seen = {}
 	for _, item in ipairs(out) do seen[item.value] = true end
 	if PL.LSM then
@@ -4598,6 +4661,8 @@ local function BuildPages()
 	Header(p, "Cast bar")
 	Toggle(p, "showCast", "Show cast bars")
 	Toggle(p, "castTimer", "Show cast time")
+	Toggle(p, "interruptFlash", "Show who interrupted a cast")
+	Toggle(p, "castTargetName", "Show who is being cast at (target / mouseover)")
 	Toggle(p, "castIcon", "Show spell icon")
 	Option(p, "castIconSide", "Icon side", C("left", "Left", "right", "Right"))
 	Pair(p, "Spell icon offset", "castIconOffsetX", "castIconOffsetY", -80, 80, 1)
