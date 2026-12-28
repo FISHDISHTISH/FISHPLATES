@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.13.4"
+PL.version = "1.13.6"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -49,6 +49,7 @@ local defaults = {
 	classColors = true,
 	showFriendlyPlates = true,
 	neutralBars = false,            -- health bar on neutral mobs you are not fighting
+	fadeIn = true,                  -- new plates ease in over FADE_TIME (never your target)
 	namePos = "below",              -- below | above (enemy plates)
 	nameOffsetX = 0, nameOffsetY = 0,
 	threat = true, threatMode = "auto",   -- auto | tank | dps
@@ -1412,6 +1413,7 @@ local function SkinPlate(plate)
 	local function Stale(P)
 		P.c:Hide()
 		P.plateVisible, P.fresh = nil, true
+		P.fadeNext, P.fadeStart = true, nil
 	end
 	Stale(parts)
 	plate:HookScript("OnShow", function(self)
@@ -2149,10 +2151,17 @@ local function SetPlateScale(P, scale)
 	P.c:SetScale(scale)
 end
 
+local FADE_TIME = 0.2
+
 local function SetPlateAlpha(P)
 	local fade
 	if P.preview then fade = P.fakeOther else fade = not P.isTarget and UnitExists("target") end
 	local alpha = fade and db.nonTargetAlpha or 1
+	if P.fadeStart then
+		local done = (GetTime() - P.fadeStart) / FADE_TIME
+		-- targeting a plate shows it in full at once
+		if done >= 1 or P.isTarget then P.fadeStart = nil else alpha = alpha * done end
+	end
 	if P.lastAlpha ~= alpha then
 		P.lastAlpha = alpha
 		P.c:SetAlpha(alpha)
@@ -2356,6 +2365,13 @@ local function UpdatePlate(plate, now, inCombat)
 	local targetName = not U.enabled and unitType == "friendlyNPC" and P.isTarget
 	local visible = (U.enabled or targetName) and not ExtraHidden(P.guid, name)
 	SetFrameShown(P, "plateVisible", c, visible)
+	if visible and P.fadeNext then
+		P.fadeNext = nil
+		if db.fadeIn and not P.isTarget and not P.preview then
+			P.fadeStart = now
+			SetPlateAlpha(P)
+		end
+	end
 	if not visible then
 		c.ccFrame:Hide(); P.ccKey, P.ccPad = "", 0
 		if P.castVisible then c.cast:Hide() end
@@ -2704,9 +2720,26 @@ local function UpdateFreshPlates()
 	if now then PL.OrderPlates() end
 end
 
+-- A plate the game has only just created still wears Blizzard's look. Skin and style
+-- it at once. This also runs from WorldFrame's update, a second chance to catch it
+-- before it is drawn.
+local function CatchNewPlates()
+	local known = #plates
+	Scan()
+	if #plates == known then return end
+	for i = known + 1, #plates do
+		local plate = plates[i]
+		if plate:GetAlpha() < 1 then
+			plate.PL.gameAlpha = plate:GetAlpha()
+			plate:SetAlpha(1)
+		end
+	end
+	UpdateFreshPlates()
+end
+
 local function OnUpdate(_, elapsed)
 	-- checked every frame: it only compares a child count unless a plate was added
-	Scan()
+	CatchNewPlates()
 	acc = acc + elapsed
 	purgeAcc = purgeAcc + elapsed
 	cvarAcc = cvarAcc + elapsed
@@ -2721,6 +2754,7 @@ local function OnUpdate(_, elapsed)
 			local P = plate.PL
 			P.gameAlpha = plate:GetAlpha()
 			if P.gameAlpha < 1 then plate:SetAlpha(1) end
+			if P.fadeStart then SetPlateAlpha(P) end
 			PL.TickTimers(P, frameTime)
 		end
 	end
@@ -3624,6 +3658,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		if IsInGuild and IsInGuild() and GuildRoster then GuildRoster() end
 		if ShowFriends then ShowFriends() end   -- asks the server for the friend list
 		driver:SetScript("OnUpdate", OnUpdate)
+		PL.CatchNewPlates = CatchNewPlates
+		WorldFrame:HookScript("OnUpdate", CatchNewPlates)
 		Print("v" .. PL.version .. " loaded. /fp for options, /fp show to enable enemy nameplates, /fp dump if nothing changes.")
 	elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
 		OnCombatLog(self, event, ...)
@@ -3678,6 +3714,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		SyncFriendlyClassColor()
 		RefreshGroupClasses()
 		PL.ApplyAll()
+		-- plates already there when the loading screen ends
+		if PL.CatchNewPlates then PL.CatchNewPlates() end
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if friendlyNameplateSyncPending then SyncFriendlyNameplates() end
 		if classColorSyncPending then SyncFriendlyClassColor() end
@@ -4370,6 +4408,7 @@ local function BuildPages()
 	Slider(p, "nameAbbrevLength", "Abbreviate if longer than (letters)", 6, 30, 1)
 	Header(p, "Plates")
 	Toggle(p, "showFriendlyPlates", "Show friendly nameplates")
+	Toggle(p, "fadeIn", "Fade nameplates in")
 	Pair(p, "Plate offset", "xOffset", "yOffset", -100, 100, 1)
 	Option(p, "hideMode", "Hide Blizzard plate by", C("hide", "Hiding (recommended)", "alpha", "Transparency"))
 	Header(p, "Minimap")
