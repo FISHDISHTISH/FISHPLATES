@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.13.6"
+PL.version = "1.18.0"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -56,9 +56,9 @@ local defaults = {
 	showHealthText = true, healthTextMode = "precise",
 	healthTextInCombat = true, healthTextOutOfCombat = true,
 	showName = true,
-	castTargetName = true, interruptFlash = true,
+	interruptFlash = true, castSuccessFlash = true,
 	nameAbbrev = "initials", nameAbbrevLength = 14,   -- NPC names, all NPC plate types
-	nameSize = 0, hpSize = 0, castTextSize = 0, auraTextSize = 0,   -- 0 = use global size
+	nameSize = 0, hpSize = 0, castTextSize = 9, auraTextSize = 0,   -- 0 = use global size
 	healthTextPosition = "center", healthTextDecimals = 1,
 	healthTextOffsetX = 0, healthTextOffsetY = 0,
 	backgroundAlpha = 0.75, borderSize = 1, barShape = "square",
@@ -83,8 +83,8 @@ local defaults = {
 	plateMotion = "game",           -- game = leave alone | 0 overlap | 1 stack | 2 spread
 	ccExtra = {},                   -- [lower-case spell name or id] = "type:text the user typed"
 	-- per text element: outline "global" = General page, shadow "global" = General page
-	ccOutline = "global", ccTimeOutline = "global",
-	nameShadow = "global", levelShadow = "global", castShadow = "global", castTimeShadow = "global",
+	ccOutline = "global", ccTimeOutline = "global", castOutline = "OUTLINE", castShadow = "off",
+	nameShadow = "global", levelShadow = "global", castTimeShadow = "global",
 	auraShadow = "global", stackShadow = "global", ccShadow = "global", ccTimeShadow = "global",
 	nameAlpha = 1, levelAlpha = 1, castAlpha = 1, castTimeAlpha = 1, auraAlpha = 1, stackAlpha = 1,
 	ccAlpha = 1, ccTimeAlpha = 1,
@@ -102,7 +102,7 @@ local defaults = {
 	showCast = true, castTimer = true,
 	castIcon = true, castIconSide = "left", castExtraWidth = 0,
 	raidSize = 22, raidPos = "left",
-	nonTargetAlpha = 0.6,
+	nonTargetAlpha = 0.9,
 	execute = false, executeAt = 20,
 	executeRecolor = true, executeGlow = true, executePulse = true,
 	executeMarker = "zone",         -- off | line | ticks | zone | zoneline
@@ -110,7 +110,7 @@ local defaults = {
 	executeParticles = "off",       -- off | sparks | comet | stars | embers
 	targetParticles = "off",
 	particleCount = 10, particleSize = 9, particleSpeed = 0.4,
-	targetGlowOn = true, barGlowOn = false,
+	targetGlowOn = false, barGlowOn = false,
 	glowShape = "round", glowSides = "both", glowSize = 10, glowAlpha = 0.3, glowLine = 1,
 	xOffset = 0, auraXOffset = 0,
 	raidOffsetX = 0, raidOffsetY = 0, levelOffsetX = 0, levelOffsetY = 0,
@@ -122,13 +122,15 @@ local defaults = {
 	hpSeparator = "paren", hpPercentSign = true,
 	keepOnScreen = "all", screenMargin = 4,   -- off | target | all
 	updateInterval = 0.05,
-	nameOutline = "global", hpOutline = "global", castOutline = "global", auraOutline = "global",
+	nameOutline = "global", hpOutline = "global", auraOutline = "global",
 	targetScale = 1.1,
 	targetBackground = false,
-	targetArrows = true, arrow = "Arrow63",
+	targetBrackets = true, bracketStyle = "Pins",
+	targetEdgeLight = true, edgeLightAlpha = 0.25,
+	targetArrows = false, arrow = "Arrow63",
 	arrowSize = 14, arrowGap = 2,
 	targetBorderOn = false,
-	showBorder = false, hoverBorderOn = true,
+	showBorder = false, hoverBorderOn = false,
 	barColorMode = "normal",        -- normal | single | gradient
 	barAlpha = 1, bgTint = false, barSpark = false, barShade = false, reverseFill = false,
 	enemyClassColors = false,
@@ -141,9 +143,9 @@ local defaults = {
 	},
 	colors = {
 		barBackground = { 0.00, 0.00, 0.00 },
-		hostile  = { 0.85, 0.15, 0.15 },
+		hostile  = { 0.71, 0.16, 0.11 },
 		enemyName = { 1.00, 1.00, 1.00 },
-		enemyPlayer = { 0.85, 0.15, 0.15 },
+		enemyPlayer = { 0.71, 0.16, 0.11 },
 		neutral  = { 1.00, 0.85, 0.10 },
 		friendly = { 0.20, 0.80, 0.20 },
 		player   = { 0.30, 0.50, 1.00 },
@@ -156,8 +158,12 @@ local defaults = {
 		threatMid  = { 1.00, 0.55, 0.00 },
 		threatBad  = { 0.85, 0.10, 0.10 },
 		threatYellow = { 1.00, 0.90, 0.20 },
-		cast = { 1.00, 0.80, 0.10 },
-		castNoInterrupt = { 0.60, 0.60, 0.60 },
+		cast = { 0.97, 0.69, 0.01 },
+		castChannel = { 0.01, 0.97, 0.01 },
+		castNoInterrupt = { 0.97, 0.01, 0.11 },
+		castInterrupted = { 1.00, 0.10, 0.10 },
+		castSuccess = { 0.00, 1.00, 0.00 },
+		castBackground = { 0.15, 0.15, 0.15 },
 		border = { 0.00, 0.00, 0.00 },
 		targetBorder = { 1.00, 1.00, 1.00 },
 		hoverBorder = { 0.90, 0.90, 0.50 },
@@ -1005,6 +1011,165 @@ local function MakeBar(parent)
 	return bar
 end
 
+-- Target marks: an indicator at the ends of the bar, and a soft light above and below the bar.
+do
+local ROWS = { 1, 0.65, 0.35, 0.12 }   -- strength of each 1px row, from the bar outwards
+local FADE = 0.22                      -- share of the width that fades out at each end
+
+-- Target indicator art and placement as listed in Plater's TargetIndicators.
+-- Two coords = left and right; four = top left, bottom left, bottom right, top right.
+local BZ = "Interface\\"
+local ARROWS = BZ .. "AddOns\\Plater\\media\\"
+local function px(w, h, l, r, t, b) return { l / w, r / w, t / h, b / h } end
+local QUAD = { { 0, 0.5, 0, 0.5 }, { 0, 0.5, 0.5, 1 }, { 0.5, 1, 0.5, 1 }, { 0.5, 1, 0, 0.5 } }
+local MIRROR = { { 0, 1, 0, 1 }, { 1, 0, 0, 1 } }
+
+PL.indicators = {
+	{ key = "Silver", path = BZ .. "PETBATTLES\\PETBATTLEHUD", width = 6, height = 6, x = 1, y = 1, auto = true,
+		coords = { px(1024, 512, 848, 868, 454, 474), px(1024, 512, 848, 868, 474, 495),
+			px(1024, 512, 868, 889, 474, 495), px(1024, 512, 868, 889, 454, 474) } },
+	{ key = "Gray Bold", path = BZ .. "ContainerFrame\\UI-Icon-QuestBorder", width = 10, height = 10, x = 2, y = 2,
+		auto = true, gray = true, coords = QUAD },
+	{ key = "Pins", path = BZ .. "ITEMSOCKETINGFRAME\\UI-ItemSockets", width = 4, height = 4, x = 2, y = 2, gray = true,
+		coords = { px(256, 256, 145, 161, 3, 19), px(256, 256, 145, 161, 19, 3),
+			px(256, 256, 161, 145, 19, 3), px(256, 256, 161, 145, 3, 19) } },
+	{ key = "Ornament", path = BZ .. "PETBATTLES\\PETJOURNAL", width = 18, height = 12, x = 14, y = 0,
+		hscale = 1.2, auto = true,
+		coords = { px(512, 1024, 124, 161, 71, 99), px(512, 1024, 119, 156, 29, 57) } },
+	{ key = "Epic", path = BZ .. "UNITPOWERBARALT\\WowUI_Horizontal_Frame", width = 6, height = 12, x = 3, y = 0,
+		hscale = 1.2, auto = true, blend = "ADD",
+		coords = { px(256, 64, 30, 40, 15, 49), px(256, 64, 40, 30, 15, 49) } },
+}
+
+function PL.IndicatorChoices()
+	local out = {}
+	for _, v in ipairs(PL.indicators) do
+		if PL.TextureExists(v.path) then out[#out + 1] = { value = v.key, text = v.key } end
+	end
+	return out
+end
+
+-- the chosen art, falling back to Pins; nil only when this client lacks the file
+local function Preset()
+	local pick, pins
+	for _, v in ipairs(PL.indicators) do
+		if v.key == db.bracketStyle then pick = v end
+		if v.key == "Pins" then pins = v end
+	end
+	if pick and PL.TextureExists(pick.path) then return pick end
+	return PL.TextureExists(pins.path) and pins or nil
+end
+
+local function LayoutArt(c, v, barHeight)
+	local scale = barHeight / (v.auto and v.height or 10)
+	local w, h = v.width * scale * (v.wscale or 1), v.height * scale * (v.hscale or 1)
+	local x, y = v.x * scale, v.y * scale
+	local spots
+	if #v.coords == 4 then
+		spots = { { "TOPLEFT", -x, y }, { "BOTTOMLEFT", -x, -y }, { "BOTTOMRIGHT", x, -y }, { "TOPRIGHT", x, y } }
+	else
+		spots = { { "LEFT", -x, y }, { "RIGHT", x, y } }
+	end
+	local col = v.color
+	for i, t in ipairs(c.brackets.art) do
+		local q = spots[i]
+		if q then
+			t:SetTexture(v.path)
+			t:SetTexCoord(unpack(v.coords[i]))
+			t:SetSize(w, h)
+			t:SetBlendMode(v.blend or "BLEND")
+			t:SetDesaturated(v.gray and true or false)
+			t:SetVertexColor(col and col[1] or 1, col and col[2] or 1, col and col[3] or 1)
+			t:SetAlpha(v.alpha or 1)
+			t:ClearAllPoints()
+			t:SetPoint(q[1], c, q[1], q[2], q[3])
+			t:Show()
+		else
+			t:Hide()
+		end
+	end
+	PL.artRoom = x
+end
+
+function PL.BuildTargetMarks(c)
+	c.brackets = CreateFrame("Frame", nil, c.overlay)
+	c.brackets:SetAllPoints(c)
+	c.brackets:Hide()
+	c.brackets.art = {}
+	for i = 1, 4 do
+		c.brackets.art[i] = c.brackets:CreateTexture(nil, "OVERLAY")
+		c.brackets.art[i]:Hide()
+	end
+	c.light = CreateFrame("Frame", nil, c)
+	c.light:SetAllPoints(c)
+	c.light:Hide()
+	c.light.rows = {}
+	for i = 1, #ROWS * 2 do
+		c.light.rows[i] = { c.light:CreateTexture(nil, "BACKGROUND"), c.light:CreateTexture(nil, "BACKGROUND"),
+			c.light:CreateTexture(nil, "BACKGROUND") }
+		for _, t in ipairs(c.light.rows[i]) do t:SetTexture("Interface\\Buttons\\WHITE8X8") end
+	end
+end
+
+function PL.LayoutTargetMarks(c, width, height)
+	local art = Preset()
+	if art then
+		LayoutArt(c, art, height)
+	else
+		PL.artRoom = 0
+		for _, t in ipairs(c.brackets.art) do t:Hide() end
+	end
+	local edge = db.showBorder and db.borderSize or 0
+	local fade = math.max(1, math.floor(width * FADE + 0.5))
+	for n, row in ipairs(c.light.rows) do
+		local above = n <= #ROWS
+		local step = above and n or n - #ROWS
+		local point, rel = above and "BOTTOM" or "TOP", above and "TOP" or "BOTTOM"
+		local y = (edge + step - 1) * (above and 1 or -1)
+		local left, mid, right = row[1], row[2], row[3]
+		for _, t in ipairs(row) do t:ClearAllPoints() t:SetHeight(1) end
+		left:SetPoint(point .. "LEFT", c, rel .. "LEFT", 0, y)
+		left:SetWidth(fade)
+		right:SetPoint(point .. "RIGHT", c, rel .. "RIGHT", 0, y)
+		right:SetWidth(fade)
+		mid:SetPoint("LEFT", left, "RIGHT", 0, 0)
+		mid:SetPoint("RIGHT", right, "LEFT", 0, 0)
+	end
+end
+
+-- the light takes the bar's current colour, so threat colours carry through
+function PL.UpdateTargetMarks(P, targeted)
+	local c = P.c
+	local brackets = targeted and db.targetBrackets and true or false
+	if P.bracketsShown ~= brackets then
+		P.bracketsShown = brackets
+		if brackets then c.brackets:Show() else c.brackets:Hide() end
+	end
+	local light = targeted and db.targetEdgeLight and true or false
+	local r, g, b = P.healthColorR, P.healthColorG, P.healthColorB
+	local key = light and r and format("%.2f:%.2f:%.2f:%.2f", r, g, b, db.edgeLightAlpha) or ""
+	if P.lightKey == key then return end
+	P.lightKey = key
+	if key == "" then c.light:Hide() return end
+	for n, row in ipairs(c.light.rows) do
+		local a = db.edgeLightAlpha * ROWS[n <= #ROWS and n or n - #ROWS]
+		row[1]:SetGradientAlpha("HORIZONTAL", r, g, b, 0, r, g, b, a)
+		row[2]:SetGradientAlpha("HORIZONTAL", r, g, b, a, r, g, b, a)
+		row[3]:SetGradientAlpha("HORIZONTAL", r, g, b, a, r, g, b, 0)
+	end
+	c.light:Show()
+end
+
+-- room the target marks take beside the bar, so side icons stay clear of them
+function PL.TargetRoom()
+	local room = db.targetArrows and (db.arrowSize + db.arrowGap) or 0
+	if db.targetBrackets then
+		room = math.max(room, PL.artRoom or 0)
+	end
+	return room
+end
+end
+
 local function BuildPlate(plate, parts)
 	local P = parts
 	P.plate = plate
@@ -1039,13 +1204,22 @@ local function BuildPlate(plate, parts)
 	c.cast = MakeBar(c)
 	c.cast:Hide()
 	c.castText = c.cast:CreateFontString(nil, "OVERLAY")
-	c.castText:SetJustifyH("LEFT")
+	c.castText:SetJustifyH("CENTER")
 	c.castTime = c.cast:CreateFontString(nil, "OVERLAY")
 	c.castSpark = c.cast:CreateTexture(nil, "OVERLAY")
 	c.castSpark:SetTexture(IMG .. "glow_star")
 	c.castSpark:SetBlendMode("ADD")
 	c.castSpark:Hide()
 	c.castTime:SetJustifyH("RIGHT")
+	-- interrupt effect: a fill that opens from the centre, with a glow running ahead of it
+	c.kickFill = c.cast:CreateTexture(nil, "BORDER")
+	c.kickFill:SetPoint("CENTER", c.cast, "CENTER", 0, 0)
+	c.kickFill:Hide()
+	c.kickGlow = c.cast:CreateTexture(nil, "ARTWORK")
+	c.kickGlow:SetTexture(IMG .. "glow_dot")
+	c.kickGlow:SetBlendMode("ADD")
+	c.kickGlow:SetPoint("CENTER", c.cast, "CENTER", 0, 0)
+	c.kickGlow:Hide()
 	c.castIconTex = c.cast:CreateTexture(nil, "ARTWORK")
 	c.castIconTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
@@ -1070,6 +1244,8 @@ local function BuildPlate(plate, parts)
 	c.arrowR = c.overlay:CreateTexture(nil, "OVERLAY")
 	c.arrowR:SetRotation(math.pi / 2)
 	c.arrowR:Hide()
+
+	PL.BuildTargetMarks(c)
 
 	c.auras = {}
 	P.lastName = nil
@@ -1234,7 +1410,7 @@ local CACHE_KEYS = {
 	"healthColorR", "healthColorG", "healthColorB", "lastHealthText", "hpColorR", "hpColorG", "hpColorB",
 	"lastLevelText", "levelColorR", "levelColorG", "levelColorB", "nameColorR", "nameColorG", "nameColorB",
 	"bgR", "bgG", "bgB", "bgA", "bgShape", "borderColorR", "borderColorG", "borderColorB",
-	"lastScale", "lastAlpha", "arrowsShown", "castProgress", "castColorR", "castColorG", "castColorB",
+	"lastScale", "lastAlpha", "arrowsShown", "bracketsShown", "lightKey", "castProgress", "castColorR", "castColorG", "castColorB",
 	"lastCastName", "lastCastTime", "castIconTexture", "raidLeft", "nextAuraUpdate", "aurasHidden", "plateVisible", "glowKey", "clamped", "borderVisible", "sparkPos",
 	"unitFontKey", "markerShown", "fxKey", "castFxKey", "ccKey", "lastCCText",
 }
@@ -1273,6 +1449,8 @@ local function LayoutPlate(plate, inCombat)
 		end
 	end
 	SetBarTexture(c.cast, tex)
+	local cbg = db.colors.castBackground
+	c.cast.bg:SetTexture(cbg[1], cbg[2], cbg[3], 0.9)
 	c.health.bg:SetVertexColor(1, 1, 1, 1)
 	if c.health.SetReverseFill then c.health:SetReverseFill(db.reverseFill) end
 	c.health.spark:SetSize(2, height)
@@ -1324,8 +1502,10 @@ local function LayoutPlate(plate, inCombat)
 		c.lvl:SetPoint("LEFT", c, "LEFT", 2 + lx, ly)
 	end
 	c.castText:ClearAllPoints()
-	c.castText:SetPoint("LEFT", c.cast, "LEFT", 2 + db.castTextOffsetX, db.castTextOffsetY)
-	c.castText:SetPoint("RIGHT", c.cast, "RIGHT", -34 + db.castTextOffsetX, db.castTextOffsetY)
+	-- same room on both sides keeps the name centred, clear of the timer on the right
+	local side = db.castTimer and 19 or 2
+	c.castText:SetPoint("LEFT", c.cast, "LEFT", side + db.castTextOffsetX, db.castTextOffsetY)
+	c.castText:SetPoint("RIGHT", c.cast, "RIGHT", -side + db.castTextOffsetX, db.castTextOffsetY)
 	c.castTime:ClearAllPoints()
 	c.castTime:SetPoint("RIGHT", c.cast, "RIGHT", -2 + db.castTimeOffsetX, db.castTimeOffsetY)
 
@@ -1333,7 +1513,9 @@ local function LayoutPlate(plate, inCombat)
 	c.arrowL:SetSize(ar, ar); c.arrowR:SetSize(ar, ar)
 	c.arrowL:ClearAllPoints(); c.arrowL:SetPoint("RIGHT", c, "LEFT", -gap, 0)
 	c.arrowR:ClearAllPoints(); c.arrowR:SetPoint("LEFT", c, "RIGHT", gap, 0)
-	local beside = db.targetArrows and (ar + gap) or 0   -- room taken by the arrows
+	PL.LayoutTargetMarks(c, width, height)
+	P.lightKey = nil
+	local beside = PL.TargetRoom()   -- room taken by arrows or brackets
 
 	c.raidTex:SetSize(db.raidSize, db.raidSize)
 	c.raidTex:ClearAllPoints()
@@ -1429,6 +1611,7 @@ local function SkinPlate(plate)
 			PL.Remember(P)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
 			P.gameAlpha, P.kickStart = nil, nil
+			P.castDone, P.doneStart = nil, nil
 		end
 	end)
 	plates[#plates + 1] = plate
@@ -1501,7 +1684,8 @@ function PL.OnInterrupt(guid, name, who, spell)
 	found = found or (count == 1 and candidate)
 	if not found then return end
 	found.kickStart = GetTime()
-	found.kickText = "Interrupted" .. (who and (": " .. who:gsub("%-.*$", "")) or (spell and (": " .. spell) or ""))
+	found.castDone, found.doneStart = nil, nil
+	found.kickText = who and who:gsub("%-.*$", "") or "Interrupted"
 end
 
 -- Player classes are only readable for some units, so remember every one we come across.
@@ -1937,7 +2121,7 @@ local function UpdateAuras(P, now, showHealthText, ccPad)
 		a.kind = sortedAuras[i].kind
 	end
 	-- keep side buffs clear of arrows, the raid marker and the boss skull
-	local beside = db.targetArrows and P.isTarget and (db.arrowSize + db.arrowGap) or 0
+	local beside = P.isTarget and PL.TargetRoom() or 0
 	local leftPad, rightPad = beside + 4, beside + 4
 	if P.raidIconVisible and db.raidPos == "left" then leftPad = leftPad + db.raidSize + 2 end
 	if P.raidIconVisible and db.raidPos == "right" then rightPad = rightPad + db.raidSize + 2 end
@@ -2009,30 +2193,86 @@ local function SmoothCast(P, val, lo, hi, now)
 	return max(lo, min(hi, val + P.castDir * min(now - P.rawTime, 0.15)))
 end
 
-local function UpdateCast(P, now)
+local UpdateCast
+do
+local KICK_OPEN, KICK_GLOW, SUCCESS_TIME = 0.18, 0.45, 0.3
+
+local function HideKick(P)
+	if not P.kickShown then return end
+	P.kickShown = nil
+	P.c.kickFill:Hide()
+	P.c.kickGlow:Hide()
+end
+
+local function DrawKick(P, age)
+	local c, col = P.c, db.colors.castInterrupted
+	local width = c.cast:GetWidth()
+	c.kickFill:SetTexture(col[1], col[2], col[3], 1)
+	c.kickFill:SetSize(max(1, width * min(1, age / KICK_OPEN)), db.castHeight)
+	c.kickFill:Show()
+	local t = age / KICK_GLOW
+	if t < 1 then
+		c.kickGlow:SetVertexColor(col[1], col[2], col[3])
+		c.kickGlow:SetSize(width * (0.3 + 1.2 * t), db.castHeight * (2.5 + 1.5 * t))
+		c.kickGlow:SetAlpha(1 - t)
+		c.kickGlow:Show()
+	else
+		c.kickGlow:Hide()
+	end
+	P.kickShown = true
+end
+
+-- the client counts casts up and channels down
+local function IsChannel(P, progress)
+	if P.preview then return false end
+	if P.unit and UnitChannelInfo and UnitName(P.unit) == P.lastName then
+		return UnitChannelInfo(P.unit) and true or false
+	end
+	if P.castDir then return P.castDir < 0 end
+	return progress > 0.9   -- first sight: a channel starts full
+end
+
+UpdateCast = function(P, now)
 	local c, cb = P.c, P.castbar
 	if P.kickStart then
 		local age = now - P.kickStart
 		-- a new cast replaces the message at once
 		if age < 1 and db.showCast and not P.noCast and not (age > 0.2 and cb:IsShown()) then
-			c.cast:SetValue(1)
-			c.cast:SetStatusBarColor(0.9, 0.15, 0.15)
+			c.cast:SetValue(0)
+			DrawKick(P, age)
 			c.castText:SetText(P.kickText)
 			c.castTime:SetText("")
 			c.castSpark:Hide()
 			SetParticles(c.cast, "off")
 			P.castProgress, P.castColorR, P.castFxKey, P.lastCastName, P.lastCastTime = nil, nil, nil, nil, nil
+			P.castDone, P.doneStart = nil, nil
 			if not P.castVisible then P.castVisible = true; c.cast:Show() end
 			return
 		end
 		P.kickStart = nil
 	end
+	HideKick(P)
 	if not db.showCast or P.noCast or not cb:IsShown() then
+		-- a cast that ran to its end stays for a moment in the success colour
+		if P.castDone and P.castVisible and db.castSuccessFlash then P.doneStart = now end
+		P.castDone = nil
+		P.rawCast, P.rawMax, P.castDir = nil, nil, nil
+		if P.doneStart and now - P.doneStart < SUCCESS_TIME and db.showCast and not P.noCast then
+			local col = db.colors.castSuccess
+			c.cast:SetValue(1)
+			c.cast:SetStatusBarColor(col[1], col[2], col[3])
+			c.castTime:SetText("")
+			c.castSpark:Hide()
+			SetParticles(c.cast, "off")
+			P.castProgress, P.castColorR, P.castFxKey, P.lastCastTime = nil, nil, nil, nil
+			return
+		end
+		P.doneStart = nil
 		if P.castVisible then c.cast:Hide(); P.castVisible = false end
 		if P.castIconVisible then c.castIconTex:Hide(); P.castIconVisible = false end
-		P.rawCast, P.rawMax, P.castDir = nil, nil, nil
 		return
 	end
+	P.doneStart = nil
 	local lo, hi = cb:GetMinMaxValues()
 	local val = cb:GetValue()
 	local span = hi - lo
@@ -2048,7 +2288,11 @@ local function UpdateCast(P, now)
 		c.cast:SetValue(progress)
 	end
 	local nu = P.castShield and P.castShield:IsShown()
-	local col = nu and db.colors.castNoInterrupt or db.colors.cast
+	local channel = IsChannel(P, progress)
+	if not P.preview then
+		if channel then P.castDone = progress <= 0.1 else P.castDone = progress >= 0.9 end
+	end
+	local col = nu and db.colors.castNoInterrupt or (channel and db.colors.castChannel) or db.colors.cast
 	if P.castColorR ~= col[1] or P.castColorG ~= col[2] or P.castColorB ~= col[3] then
 		P.castColorR, P.castColorG, P.castColorB = col[1], col[2], col[3]
 		c.cast:SetStatusBarColor(col[1], col[2], col[3])
@@ -2071,14 +2315,6 @@ local function UpdateCast(P, now)
 		c.castSpark:Hide()
 	end
 	local spellText = P.castName and P.castName:GetText() or ""
-	-- only the target and mouseover can be asked who they are casting at
-	if db.castTargetName and P.unit and UnitName(P.unit) == P.lastName then
-		local victim = UnitName(P.unit .. "target")
-		if victim then
-			if UnitIsUnit(P.unit .. "target", "player") then victim = "|cffff4040YOU|r" end
-			spellText = spellText .. " > " .. victim
-		end
-	end
 	SetCachedText(P, "lastCastName", c.castText, spellText)
 	if P.castIcon and db.castIcon then
 		local tex = P.castIcon:GetTexture()
@@ -2115,6 +2351,8 @@ local function UpdateCast(P, now)
 		P.castVisible = true
 		c.cast:Show()
 	end
+end
+
 end
 
 local function UpdateRaidIcons(P)
@@ -2238,7 +2476,7 @@ local function UpdateCC(P, now, friendly)
 	if db.ccShowType then parts[#parts + 1] = CC_LABEL[first.ccType] end
 	local text = table.concat(parts, " ")
 	local side, size = db.ccSide, db.ccIconSize
-	local beside = db.targetArrows and P.isTarget and (db.arrowSize + db.arrowGap) or 0
+	local beside = P.isTarget and PL.TargetRoom() or 0
 	local extra = beside
 	if P.raidIconVisible and db.raidPos == side then extra = extra + db.raidSize + 2 end
 	if side == "right" and P.skullVisible then extra = extra + c.skullTex:GetWidth() + 2 end
@@ -2434,6 +2672,7 @@ local function UpdatePlate(plate, now, inCombat)
 		if not P.aurasHidden then HideAuras(c) end
 		P.aurasHidden, P.nextAuraUpdate = true, nil
 		SetTargetArrows(P, false)
+		PL.UpdateTargetMarks(P, false)
 		c.glow:Hide(); P.glowKey = nil
 		c.marker:Hide(); P.markerShown = nil
 		c.ccFrame:Hide(); P.ccKey, P.ccPad = "", 0
@@ -2594,6 +2833,7 @@ local function UpdatePlate(plate, now, inCombat)
 	end
 	SetPlateScale(P, scale)
 	SetTargetArrows(P, P.isTarget and db.targetArrows or false)
+	PL.UpdateTargetMarks(P, P.isTarget)
 
 	local border, wantBorder = db.colors.border, db.showBorder
 	if P.isTarget and db.targetBorderOn then
@@ -3031,6 +3271,10 @@ local function DeepCopy(t)
 end
 
 local function Migrate(p)
+	-- 1.17: the Corners indicator and its settings are gone; Pins replaces it
+	if p.bracketStyle == "corners" then p.bracketStyle = "Pins" end
+	p.bracketLength, p.bracketThickness, p.bracketGap = nil, nil, nil
+	if p.colors then p.colors.targetBracket = nil end
 	-- start every profile on the flat bar once; a texture picked afterwards is kept
 	if not p.flatBarDefault then
 		p.flatBarDefault = true
@@ -3067,6 +3311,8 @@ local function Migrate(p)
 	p.stackOutline = p.stackOutline or p.auraOutline
 	p.levelOutline = p.levelOutline or p.hpOutline
 end
+
+PL.defaults = defaults
 
 local function PrepareProfile(p)
 	Migrate(p)
@@ -3225,6 +3471,77 @@ local function ApplyRefresh111()
 	end
 end
 
+-- 1.13.9: small, outlined, full-strength cast spell name; custom values are kept, runs once
+local function ApplyCastText()
+	if root.castText1139 then return end
+	root.castText1139 = true
+	for _, p in pairs(root.profiles) do
+		if p.castTextSize == 0 then p.castTextSize = 9 end
+		if p.castOutline == "global" or p.castOutline == "SHADOW" then p.castOutline = "OUTLINE" end
+		if p.castAlpha == 0.8 then p.castAlpha = 1 end
+	end
+end
+
+-- 1.14: no shadow on the cast spell name, and the new cast bar colours.
+-- Only values still on the old default are moved, once.
+function PL.ApplyCast114()
+	if root.cast114 then return end
+	root.cast114 = true
+	local old = { cast = { 1.00, 0.80, 0.10 }, castNoInterrupt = { 0.60, 0.60, 0.60 } }
+	for _, p in pairs(root.profiles) do
+		if p.castShadow == "global" then p.castShadow = "off" end
+		for key, was in pairs(old) do
+			local c = p.colors and p.colors[key]
+			if c and abs(c[1] - was[1]) < 0.01 and abs(c[2] - was[2]) < 0.01 and abs(c[3] - was[3]) < 0.01 then
+				p.colors[key] = DeepCopy(defaults.colors[key])
+			end
+		end
+	end
+end
+
+-- 1.15: brackets and edge light replace the target glow, outline and arrows. Runs once.
+function PL.ApplyTarget115()
+	if root.target115 then return end
+	root.target115 = true
+	local old = { hostile = { 0.85, 0.15, 0.15 }, enemyPlayer = { 0.85, 0.15, 0.15 } }
+	for _, p in pairs(root.profiles) do
+		p.targetGlowOn, p.targetBorderOn, p.targetArrows = false, false, false
+		for key, was in pairs(old) do
+			local c = p.colors and p.colors[key]
+			if c and abs(c[1] - was[1]) < 0.01 and abs(c[2] - was[2]) < 0.01 and abs(c[3] - was[3]) < 0.01 then
+				p.colors[key] = DeepCopy(defaults.colors[key])
+			end
+		end
+	end
+end
+
+-- 1.15.1: no bar border, no mouseover outline. Runs once.
+function PL.ApplyLook1151()
+	if root.look1151 then return end
+	root.look1151 = true
+	for _, p in pairs(root.profiles) do
+		p.showBorder, p.hoverBorderOn = false, false
+	end
+end
+
+-- 1.18: other plates are less faded. Only profiles still on the old default move, once.
+function PL.ApplyAlpha118()
+	if root.alpha118 then return end
+	root.alpha118 = true
+	for _, p in pairs(root.profiles) do
+		if p.nonTargetAlpha == 0.6 then p.nonTargetAlpha = defaults.nonTargetAlpha end
+	end
+end
+
+-- 1.15.2: softer edge light. Runs once.
+function PL.ApplyLight1152()
+	if root.light1152 then return end
+	root.light1152 = true
+	for _, p in pairs(root.profiles) do
+		if p.edgeLightAlpha == 0.55 then p.edgeLightAlpha = 0.25 end
+	end
+end
+
 local function UseProfile(name)
 	root.profiles[name] = PrepareProfile(root.profiles[name] or {})
 	root.chars[charKey] = name
@@ -3281,7 +3598,8 @@ local PRESET_KEYS = {
 	"width", "height", "combatWidth", "combatHeight", "castHeight", "texture", "barShape", "borderSize",
 	"backgroundAlpha", "fontSize", "nameSize", "hpSize", "namePos", "healthTextMode", "healthTextPosition",
 	"healthTextDecimals", "auraSize", "auraMax", "auraShape", "auraGap", "targetScale", "nonTargetAlpha",
-	"arrowSize", "arrowGap", "castSparks", "castEdgeSpark", "showBorder", "showBossIcon", "barGlowOn",
+	"arrowSize", "arrowGap", "targetBrackets", "bracketStyle",
+	"targetEdgeLight", "edgeLightAlpha", "targetArrows", "castSparks", "castEdgeSpark", "showBorder", "showBossIcon", "barGlowOn",
 	"targetGlowOn", "glowShape", "glowSides", "glowSize", "glowAlpha", "glowLine",
 	"executeGlow", "executeMarker", "executeMarkerWidth", "executeMarkerAlways",
 	"auraKindBadge", "showCC", "showTotems", "showPets", "showSummons",
@@ -3622,6 +3940,12 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		ApplyLook19()
 		ApplyLook110()
 		ApplyRefresh111()
+		ApplyCastText()
+		PL.ApplyCast114()
+		PL.ApplyTarget115()
+		PL.ApplyLook1151()
+		PL.ApplyLight1152()
+		PL.ApplyAlpha118()
 		-- 1.6: the settings window now opens at 120%
 		if not root.scale16 then
 			root.scale16 = true
@@ -4084,6 +4408,28 @@ local function Slider(page, key, label, lo, hi, step)
 	s:SetPoint("TOPLEFT", 0, -20)
 	w.Resize = function(_, width) s:SetWidth(width - 84) end
 	w.Refresh = show
+	local function default()
+		local v = PL.defaults
+		for part in key:gmatch("[^%.]+") do v = v and v[part] end
+		return v
+	end
+	w:EnableMouse(true)
+	w:SetScript("OnEnter", function(self)
+		if default() == nil then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+		GameTooltip:SetText(label)
+		GameTooltip:AddLine("Right-click the name to reset to " .. tostring(default()), 0.8, 0.8, 0.8)
+		GameTooltip:Show()
+	end)
+	w:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	w:SetScript("OnMouseUp", function(_, button)
+		local v = default()
+		if button ~= "RightButton" or v == nil then return end
+		local t, k = Ref(key)
+		t[k] = v
+		show()
+		Changed(key)
+	end)
 end
 
 -- two linked values on one row: X / Y, or width / height
@@ -4699,15 +5045,20 @@ local function BuildPages()
 	Toggle(p, "showCast", "Show cast bars")
 	Toggle(p, "castTimer", "Show cast time")
 	Toggle(p, "interruptFlash", "Show who interrupted a cast")
-	Toggle(p, "castTargetName", "Show who is being cast at (target / mouseover)")
+	Toggle(p, "castSuccessFlash", "Flash when a cast finishes")
 	Toggle(p, "castIcon", "Show spell icon")
 	Option(p, "castIconSide", "Icon side", C("left", "Left", "right", "Right"))
 	Pair(p, "Spell icon offset", "castIconOffsetX", "castIconOffsetY", -80, 80, 1)
 	Slider(p, "castHeight", "Height", 4, 30, 1)
 	Slider(p, "castExtraWidth", "Width compared to health bar", -60, 80, 2)
 	Pair(p, "Cast bar offset", "castOffsetX", "castOffsetY", -80, 80, 1)
-	Color(p, "cast", "Interruptible")
+	Header(p, "Cast bar colours")
+	Color(p, "cast", "Regular")
+	Color(p, "castChannel", "Channelled")
 	Color(p, "castNoInterrupt", "Uninterruptible")
+	Color(p, "castInterrupted", "Interrupted")
+	Color(p, "castSuccess", "Success")
+	Color(p, "castBackground", "Background")
 	Header(p, "Placement")
 	Option(p, "castAttach", "Cast bar position", C("attached", "Attached under health bar", "name", "Under the name"))
 	Slider(p, "castGap", "Gap between bars (attached)", 0, 10, 1)
@@ -4728,6 +5079,13 @@ local function BuildPages()
 	Toggle(p, "targetBackground", "Tint target background")
 	Color(p, "targetBackground", "Target background")
 	Color(p, "targetBorder", "Target border")
+	Header(p, "Target indicator")
+	Toggle(p, "targetBrackets", "Show target indicator")
+	Select(p, "Style", function() return PL.IndicatorChoices() end,
+		function() return db().bracketStyle end, function(v) db().bracketStyle = v Changed("bracketStyle") end)
+	Header(p, "Edge light")
+	Toggle(p, "targetEdgeLight", "Light above and below the target")
+	Slider(p, "edgeLightAlpha", "Strength", 0.1, 1, 0.05)
 	Header(p, "Arrows")
 	Toggle(p, "targetArrows", "Show target arrows")
 	Slider(p, "arrowSize", "Arrow size", 6, 40, 1)
@@ -4880,14 +5238,25 @@ Layout = function()
 	end
 	for _, name in ipairs(order) do
 		for _, w in ipairs(pages[name].widgets) do w:Hide() end
+		if pages[name].heading then pages[name].heading:Hide() end
 	end
 	if query == "" then
 		for _, w in ipairs(pages[current].widgets) do place(w) end
 	else
 		local found = 0
 		for _, name in ipairs(order) do
+			local titled = false
 			for _, w in ipairs(pages[name].widgets) do
 				if not w.header and w.search ~= "" and (w.search .. " " .. name:lower()):find(query, 1, true) then
+					if not titled then
+						-- say which page the matches below come from
+						if not pages[name].heading then
+							Header(name, name)
+							pages[name].heading = table.remove(pages[name].widgets)
+						end
+						place(pages[name].heading)
+						titled = true
+					end
 					place(w)
 					found = found + 1
 				end
@@ -4909,6 +5278,7 @@ end
 
 local function ShowPage(name)
 	current, query = name, ""
+	PL.root.window.page = name
 	if pages[name].previewUnit then preview.showUnit(pages[name].previewUnit) end
 	if pages[name].previewCC then preview.showCC() end
 	searchBox:SetText("")
@@ -5044,6 +5414,7 @@ local function CreateOptions()
 		end
 	end)
 	searchBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	searchBox:SetScript("OnEscapePressed", function(self) self:SetText("") self:ClearFocus() end)
 
 	BuildPreview()
 	scroll = CreateFrame("ScrollFrame", nil, win)
@@ -5124,7 +5495,7 @@ local function CreateOptions()
 	win:SetScript("OnShow", function() Layout() end)
 	win:SetScript("OnHide", function() popup:Hide() end)
 	PL.optionsFrame = win
-	current = order[1]
+	current = pages[saved.page] and saved.page or order[1]
 end
 
 function PL.RefreshOptions()
