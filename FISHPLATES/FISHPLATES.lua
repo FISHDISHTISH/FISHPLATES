@@ -80,7 +80,7 @@ local defaults = {
 	ccFontSize = 8, ccIconSize = 20, ccOffsetX = 0, ccOffsetY = 0,
 	ccIncap = true, ccRoot = true, ccDisarm = true, ccSlow = false,
 	ccSide = "right", ccMax = 3, ccTimer = true, ccHideFromRow = true, ccTimeSize = 10,
-	plateMotion = "game",           -- game = leave alone | 0 overlap | 1 stack | 2 spread
+	plateMotion = "0",              -- game = leave alone | 0 overlap | 1 stack | 2 spread
 	ccExtra = {},                   -- [lower-case spell name or id] = "type:text the user typed"
 	-- per text element: outline "global" = General page, shadow "global" = General page
 	ccOutline = "global", ccTimeOutline = "global", castOutline = "OUTLINE", castShadow = "off",
@@ -3533,6 +3533,15 @@ function PL.ApplyAlpha118()
 	end
 end
 
+-- 1.18: plates overlap by default. A chosen Stack or Spread is kept. Runs once.
+function PL.ApplyMotion118()
+	if root.motion118 then return end
+	root.motion118 = true
+	for _, p in pairs(root.profiles) do
+		if p.plateMotion == "game" then p.plateMotion = "0" end
+	end
+end
+
 -- 1.15.2: softer edge light. Runs once.
 function PL.ApplyLight1152()
 	if root.light1152 then return end
@@ -3946,6 +3955,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		PL.ApplyLook1151()
 		PL.ApplyLight1152()
 		PL.ApplyAlpha118()
+		PL.ApplyMotion118()
 		-- 1.6: the settings window now opens at 120%
 		if not root.scale16 then
 			root.scale16 = true
