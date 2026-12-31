@@ -21,7 +21,7 @@ if _G.FISHPLATES then
 	return
 end
 local PL = {}
-PL.version = "1.18.0"
+PL.version = "1.21.0"
 _G.FISHPLATES = PL
 
 local IMG = "Interface\\AddOns\\FISHPLATES\\images\\"
@@ -81,6 +81,7 @@ local defaults = {
 	ccIncap = true, ccRoot = true, ccDisarm = true, ccSlow = false,
 	ccSide = "right", ccMax = 3, ccTimer = true, ccHideFromRow = true, ccTimeSize = 10,
 	plateMotion = "0",              -- game = leave alone | 0 overlap | 1 stack | 2 spread
+	stackFP = "overlap", stackFN = "overlap",   -- friendly player / NPC: overlap | same as enemies
 	ccExtra = {},                   -- [lower-case spell name or id] = "type:text the user typed"
 	-- per text element: outline "global" = General page, shadow "global" = General page
 	ccOutline = "global", ccTimeOutline = "global", castOutline = "OUTLINE", castShadow = "off",
@@ -1415,6 +1416,78 @@ local CACHE_KEYS = {
 	"unitFontKey", "markerShown", "fxKey", "castFxKey", "ccKey", "lastCCText",
 }
 
+-- Friendly plates that should overlap while enemies stack are shrunk to almost nothing. The
+-- client picks and stacks by the plate's rectangle, and can only be changed out of combat.
+function PL.Shrinks(group)
+	if group == "Enemy" or db["stack" .. group] ~= "overlap" then return false end
+	local ok, motion = pcall(GetCVar, "nameplateMotion")
+	return ok and (motion == "1" or motion == "2")
+end
+
+-- The client pins a plate by two opposite corners, which fixes its size and makes SetSize
+-- do nothing. Pinning it by the centre to the same anchor lets it follow with our size.
+function PL.SetPlateSize(plate, w, h)
+	local P = plate.PL
+	if plate:GetNumPoints() >= 2 then
+		local _, anchor = plate:GetPoint(1)
+		if not anchor then return end   -- nothing to follow: leave the plate alone
+		P.anchor = anchor
+		plate:ClearAllPoints()
+		plate:SetPoint("CENTER", anchor, "CENTER", 0, 0)
+	end
+	plate:SetSize(w, h)
+end
+
+-- Our drawing follows the client's anchor, so it does not move when the plate is resized.
+function PL.AnchorVisual(plate)
+	local P = plate.PL
+	local c = P.c
+	local target = plate
+	if not P.preview then
+		local _, anchor = plate:GetPoint(1)
+		target = anchor or P.anchor or plate
+	end
+	local x, y = P.preview and 0 or db.xOffset, P.preview and 0 or db.yOffset
+	if P.visualTarget == target and P.visualX == x and P.visualY == y then return end
+	P.visualTarget, P.visualX, P.visualY = target, x, y
+	c:ClearAllPoints()
+	c:SetPoint("CENTER", target, "CENTER", x, y)
+end
+
+function PL.ApplyPlateSize(plate)
+	local P = plate.PL
+	local shrink = PL.Shrinks(P.sizeGroup or "Enemy")
+	if shrink then
+		P.shrunk, P.wantW, P.wantH = true, 0.5, 0.5
+	elseif P.shrunk and PL.baseW then
+		P.wantW, P.wantH = PL.baseW, PL.baseH   -- give a shrunken plate its normal size back
+	end
+	PL.HoldSize(plate)
+	PL.AnchorVisual(plate)
+end
+
+-- Puts our size back if the client has changed it. Cheap enough to run every frame.
+function PL.HoldSize(plate)
+	local P = plate.PL
+	if P.sizing or not P.wantW or (InCombatLockdown and InCombatLockdown()) then return end
+	if math.abs(plate:GetWidth() - P.wantW) > 0.6 or math.abs(plate:GetHeight() - P.wantH) > 0.6 then
+		P.sizing = true
+		PL.SetPlateSize(plate, P.wantW, P.wantH)
+		P.sizing = nil
+	end
+end
+
+-- Called just before combat locks the plates, and whenever one is hidden out of combat:
+-- unused plates go back to the enemy size, because any of them may come back as an enemy.
+function PL.PrepareSizes()
+	if InCombatLockdown and InCombatLockdown() then return end
+	for i = 1, #plates do
+		local plate = plates[i]
+		if not plate:IsShown() then plate.PL.sizeGroup = nil end
+		PL.ApplyPlateSize(plate)
+	end
+end
+
 local function LayoutPlate(plate, inCombat)
 	local P = plate.PL
 	if not P then return end
@@ -1425,7 +1498,8 @@ local function LayoutPlate(plate, inCombat)
 	local tex = ResolveMedia("statusbar", db.texture, defaults.texture)
 	c:SetSize(width, height)
 	c:ClearAllPoints()
-	c:SetPoint("CENTER", plate, "CENTER", P.preview and 0 or db.xOffset, P.preview and 0 or db.yOffset)
+	P.visualTarget = nil
+	PL.AnchorVisual(plate)
 
 	if db.barShape == "rounded" then
 		c.health:SetStatusBarTexture(ROUND_BAR_TEXTURE)
@@ -1581,6 +1655,10 @@ local function SkinPlate(plate)
 		return
 	end
 	platesSeen[plate] = true
+	if not PL.baseW then
+		local w, h = plate:GetWidth(), plate:GetHeight()
+		if w > 1 and h > 1 then PL.baseW, PL.baseH = w, h end
+	end
 	-- an older copy of the addon already drew on this plate: hide its frames
 	if plate.PL and plate.PL.c then plate.PL.c:Hide() end
 	plate.PL = parts
@@ -1612,8 +1690,13 @@ local function SkinPlate(plate)
 			P.guid, P.lastName, P.unit, P.isTarget, P.nextScan = nil, nil, nil, false, nil
 			P.gameAlpha, P.kickStart = nil, nil
 			P.castDone, P.doneStart = nil, nil
+			if not (InCombatLockdown and InCombatLockdown()) then
+				P.sizeGroup = nil
+				PL.ApplyPlateSize(self)
+			end
 		end
 	end)
+	plate:HookScript("OnSizeChanged", PL.HoldSize)
 	plates[#plates + 1] = plate
 end
 
@@ -2599,6 +2682,11 @@ local function UpdatePlate(plate, now, inCombat)
 		unitType = (kind == "neutral") and "neutralNPC" or "enemyNPC"
 	end
 	local U = db.units[unitType]
+	local group = unitType == "friendlyPlayer" and "FP" or unitType == "friendlyNPC" and "FN" or "Enemy"
+	if not P.preview then
+		P.sizeGroup = group
+		PL.ApplyPlateSize(plate)
+	end
 	-- a hidden friendly NPC still shows its name while it is your target
 	local targetName = not U.enabled and unitType == "friendlyNPC" and P.isTarget
 	local visible = (U.enabled or targetName) and not ExtraHidden(P.guid, name)
@@ -2980,6 +3068,9 @@ end
 local function OnUpdate(_, elapsed)
 	-- checked every frame: it only compares a child count unless a plate was added
 	CatchNewPlates()
+	for i = 1, #plates do
+		if plates[i]:IsShown() then PL.HoldSize(plates[i]) end
+	end
 	acc = acc + elapsed
 	purgeAcc = purgeAcc + elapsed
 	cvarAcc = cvarAcc + elapsed
@@ -3073,6 +3164,7 @@ function PL.ApplyAll()
 	local combatDimensions = UnitAffectingCombat("player") and true or false
 	for i = 1, #plates do
 		LayoutPlate(plates[i], combatDimensions)
+		PL.ApplyPlateSize(plates[i])
 		local P = plates[i].PL
 		HideBlizzard(P)
 		if not inCombat then
@@ -3981,6 +4073,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		self:RegisterEvent("PLAYER_ENTERING_WORLD")
 		self:RegisterEvent("GROUP_ROSTER_UPDATE")
 		self:RegisterEvent("PLAYER_REGEN_ENABLED")
+		self:RegisterEvent("PLAYER_REGEN_DISABLED")
 		self:RegisterEvent("UNIT_AURA")
 		for _, e in ipairs({ "UPDATE_MOUSEOVER_UNIT", "PLAYER_TARGET_CHANGED", "GUILD_ROSTER_UPDATE",
 			"UNIT_TARGET", "PLAYER_FOCUS_CHANGED", "ARENA_OPPONENT_UPDATE", "FRIENDLIST_UPDATE",
@@ -4050,6 +4143,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		PL.ApplyAll()
 		-- plates already there when the loading screen ends
 		if PL.CatchNewPlates then PL.CatchNewPlates() end
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		PL.PrepareSizes()
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if friendlyNameplateSyncPending then SyncFriendlyNameplates() end
 		if classColorSyncPending then SyncFriendlyClassColor() end
@@ -4302,6 +4397,23 @@ local function Note(page, label)
 	t:SetHeight(28)
 	t:SetJustifyV("TOP")
 	w.Resize = function(_, width) t:SetWidth(width) end
+end
+
+-- A note about a limitation: dark text on a yellow box.
+local function Warning(page, label)
+	local w = NewWidget(page, nil, 44, true)
+	w.header = true
+	local fill = w:CreateTexture(nil, "BACKGROUND")
+	fill:SetTexture(1, 0.82, 0.15, 1)
+	fill:SetPoint("TOPLEFT", 0, -3)
+	fill:SetPoint("BOTTOMRIGHT", 0, 3)
+	local t = Text(w, "GameFontNormalSmall", label)
+	t:SetTextColor(0.1, 0.07, 0)
+	t:SetShadowOffset(0, 0)
+	t:SetPoint("LEFT", 8, 0)
+	t:SetHeight(30)
+	t:SetJustifyV("MIDDLE")
+	w.Resize = function(_, width) t:SetWidth(width - 16) end
 end
 
 local function Toggle(page, key, label)
@@ -4776,12 +4888,14 @@ local function BuildPages()
 	else
 		Note(p, "Your game client has no nameplate distance setting, so an addon cannot change the range.")
 	end
-	Header(p, "Crowded plates")
 	if PL.HasMotionSetting() then
-		Option(p, "plateMotion", "When plates collide", C("game", "Leave as the game has it", "0", "Overlap", "1", "Stack", "2", "Spread"))
-		Note(p, "Target and nearer plates are always drawn on top. 'Stack' also moves plates apart.")
-	else
-		Note(p, "Target and nearer plates are always drawn on top.")
+		Header(p, "Stacking: enemies")
+		Option(p, "plateMotion", "Enemy players and NPCs", C("game", "Leave as the game has it", "0", "Overlap", "1", "Stack", "2", "Spread"))
+		Header(p, "Stacking: friendly players")
+		Option(p, "stackFP", "Friendly players", C("overlap", "Overlap", "same", "Same as enemies"))
+		Header(p, "Stacking: friendly NPCs")
+		Option(p, "stackFN", "Friendly NPCs", C("overlap", "Overlap", "same", "Same as enemies"))
+		Warning(p, "While enemies stack or spread, overlapping friendly plates cannot be clicked by their nameplate. Plates that appear during combat stay full size.")
 	end
 	Header(p, "NPC nameplates")
 	Toggle(p, "units.enemyNPC.enabled", "Show enemy NPC plates")
